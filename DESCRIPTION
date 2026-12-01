@@ -1,0 +1,23 @@
+Package: med2s
+Title: Mediation in Staggered-Adoption Difference-in-Differences
+Version: 1.0.0
+Authors@R: person("Ted", "Matherly", email = "jemather@gmail.com", role = c("aut", "cre"))
+Description: Estimates natural direct and indirect effects (mediation) in
+    staggered-adoption difference-in-differences designs. The outcome and the
+    mediator are each residualised on unit and period fixed effects fitted on
+    untreated observations (the two-stage difference-in-differences first stage
+    of Gardner, 2021), the mediator-outcome slope is estimated within units
+    among treated observations and corrected with placebo periods before
+    adoption, and a signal test labels mediators whose slope is not identified.
+    Inference is a cluster bootstrap that re-runs every first stage. Includes
+    diagnostics, a sensitivity analysis for treatment-induced confounding and a
+    results table. The R counterpart of the Stata package med2s.
+License: MIT + file LICENSE
+URL: https://github.com/jemather/med2s-r, https://jemather.github.io/med2s/
+BugReports: https://github.com/jemather/med2s-r/issues
+Encoding: UTF-8
+Depends: R (>= 4.1)
+Imports: stats, utils
+Suggests: fixest, testthat (>= 3.0.0)
+Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.1
