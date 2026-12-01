@@ -47,6 +47,9 @@ test_that("R's own draws round-trip through the shared CSV layout", {
   f <- tempfile(fileext = ".csv")
   med2s_save_draws(ci, f)
   b <- med2s_sens(f)
-  expect_equal(a$table, b$table)
-  expect_equal(a$breakdown_share, b$breakdown_share)
+  expect_identical(a$table, b$table)
+  expect_identical(a$breakdown_share, b$breakdown_share)
+  # the saved file reloads to exactly the same doubles
+  dr <- med2s_draws(ci); back <- utils::read.csv(f)
+  for (nm in names(dr)[vapply(dr, is.double, TRUE)]) expect_identical(as.double(back[[nm]]), dr[[nm]])
 })

@@ -54,7 +54,12 @@ med2s_save_draws <- function(ci, file, mediator = NULL) {
   d$meta_level <- attr(d, "level")
   d$meta_mediator <- attr(d, "mediator")
   d$meta_adjust <- attr(d, "adjust")
-  utils::write.csv(d, file, row.names = FALSE)
+  # 17 significant digits, so the file reloads to exactly the same doubles
+  # (write.csv's default of 15 does not)
+  for (nm in names(d)) {
+    if (is.double(d[[nm]])) d[[nm]] <- ifelse(is.na(d[[nm]]), NA, sprintf("%.17g", d[[nm]]))
+  }
+  utils::write.csv(d, file, row.names = FALSE, na = "NA")
   invisible(file)
 }
 
