@@ -64,7 +64,7 @@ before adoption.}
 \item{antk}{periods before adoption (or before the anticipation window)
 used by the anticipation check.}
 
-\item{minsupp}{D4 keeps event times where at least this share of the
+\item{minsupp}{the joint-growth test keeps event times where at least this share of the
 event-time-0 units is still observed.}
 
 \item{sigcrit}{critical value for the signal test `t_d = d/se(d)`, a
@@ -85,13 +85,13 @@ an object of class `med2s_diag`: a list of scalars, plus `placebo`
 }
 \description{
 The R counterpart of Stata's `med2s_diag` (package 1.0.0): the anticipation
-check, the placebo-window grid, the trend tests D1 and D4, and cluster
+check, the placebo-window grid, the unit-trend and joint-growth tests, and cluster
 counts. Cheap: no bootstrap. Every returned scalar keeps its Stata `r()`
 name. Pass the same `cluster_var`, `anticipation`, covariates and
 `keep_singletons` as the estimate.
 }
 \details{
-The anticipation ATTs and the D4 slopes carry the did2s (Gardner/Butts)
+The anticipation ATTs and the joint-growth slopes carry the did2s (Gardner/Butts)
 first-stage-corrected cluster SE. Its correction term for cluster g,
 \eqn{\sum_{i \in g} Z_i \hat\varepsilon_{1i}} with
 \eqn{Z = X (X_0'X_0)^- X'X_2}, is computed as

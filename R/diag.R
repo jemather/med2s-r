@@ -1,12 +1,12 @@
 #' Diagnostics for med2s
 #'
 #' The R counterpart of Stata's `med2s_diag` (package 1.0.0): the anticipation
-#' check, the placebo-window grid, the trend tests D1 and D4, and cluster
+#' check, the placebo-window grid, the unit-trend and joint-growth tests, and cluster
 #' counts. Cheap: no bootstrap. Every returned scalar keeps its Stata `r()`
 #' name. Pass the same `cluster_var`, `anticipation`, covariates and
 #' `keep_singletons` as the estimate.
 #'
-#' The anticipation ATTs and the D4 slopes carry the did2s (Gardner/Butts)
+#' The anticipation ATTs and the joint-growth slopes carry the did2s (Gardner/Butts)
 #' first-stage-corrected cluster SE. Its correction term for cluster g,
 #' \eqn{\sum_{i \in g} Z_i \hat\varepsilon_{1i}} with
 #' \eqn{Z = X (X_0'X_0)^- X'X_2}, is computed as
@@ -21,7 +21,7 @@
 #' @param gap,k placebo grid: `adjgap` values by `adjk` values.
 #' @param antk periods before adoption (or before the anticipation window)
 #'   used by the anticipation check.
-#' @param minsupp D4 keeps event times where at least this share of the
+#' @param minsupp the joint-growth test keeps event times where at least this share of the
 #'   event-time-0 units is still observed.
 #' @return an object of class `med2s_diag`: a list of scalars, plus `placebo`
 #'   (a data frame) when the grid ran.
@@ -116,7 +116,7 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
     out$placebo <- pg
   }
 
-  # ---- trend: D1 and D4 ----
+  # ---- trend: the unit-trend and joint-growth tests ----
   if ("trend" %in% tests) {
     smp <- med2s_sample(unit, time, in_fit = !tr, keep_singletons = keep_singletons)
     fsY <- med2s_firststage(y, unit, time, !tr, covars = cvY, engine = engine,
@@ -126,11 +126,11 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
     uY <- fsY$u; uM <- fsM$u
     est <- !is.na(uY) & !is.na(uM)
     trrows <- est & tr; urows <- est & !tr
-    out <- c(out, diag_d1(uY, uM, tval, unit, cl, urows))
-    out$d1_flag <- as.integer(isTRUE(out$d1_m_p < 0.05))
+    out <- c(out, diag_trend(uY, uM, tval, unit, cl, urows))
+    out$trend_flag <- as.integer(isTRUE(out$trend_m_p < 0.05))
     b_adj <- do.call(med2s, c(list(data = d0, adjust = "placebo", adjgap = adjgap,
                                    adjk = adjk), mopts))$b_dev
-    out <- c(out, diag_d4(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows,
+    out <- c(out, diag_growth(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows,
                           b_adj, minsupp, cvY, cvM, xs, adjgap, adjk,
                           anticipation, smp, fs_args))
   }
@@ -221,14 +221,14 @@ diag_att <- function(y, unit, time, dp, cl, covars, fs_args) {
 }
 
 
-#' D1: unit-specific trends in untreated first-stage residuals
+#' Unit-trend test: unit-specific trends in untreated first-stage residuals
 #' @keywords internal
-diag_d1 <- function(uY, uM, tval, unit, cl, urows) {
-  out <- list(d1_m_share = NA_real_, d1_y_share = NA_real_, d1_m_f = NA_real_,
-              d1_y_f = NA_real_, d1_m_p = NA_real_, d1_y_p = NA_real_,
-              d1_m_q = NA_real_, d1_m_dfr = NA_real_, d1_corr = NA_real_,
-              d1_slope = NA_real_, d1_nunits = NA_real_, d1_ref = 0,
-              d1_G = NA_real_, d1_m_t = NA_real_, d1_y_t = NA_real_)
+diag_trend <- function(uY, uM, tval, unit, cl, urows) {
+  out <- list(trend_m_share = NA_real_, trend_y_share = NA_real_, trend_m_f = NA_real_,
+              trend_y_f = NA_real_, trend_m_p = NA_real_, trend_y_p = NA_real_,
+              trend_m_q = NA_real_, trend_m_dfr = NA_real_, trend_corr = NA_real_,
+              trend_slope = NA_real_, trend_nunits = NA_real_, trend_ref = 0,
+              trend_G = NA_real_, trend_m_t = NA_real_, trend_y_t = NA_real_)
   u <- unit[urows]
   f <- factor(u)
   tt <- tval[urows]
@@ -249,13 +249,13 @@ diag_d1 <- function(uY, uM, tval, unit, cl, urows) {
     TSS <- sum(dr^2)
     slopes[[lv]] <- sl[tag]
     if (TSS > 0 && q > 0) {
-      out[[paste0("d1_", lv, "_share")]] <- ESS / TSS
+      out[[paste0("trend_", lv, "_share")]] <- ESS / TSS
       dfr <- nur - 2 * q
       if (dfr > 0 && TSS > ESS) {
         Fs <- (ESS / q) / ((TSS - ESS) / dfr)
-        out[[paste0("d1_", lv, "_f")]] <- Fs
-        out[[paste0("d1_", lv, "_p")]] <- stats::pf(Fs, q, dfr, lower.tail = FALSE)
-        if (lv == "m") { out$d1_m_q <- q; out$d1_m_dfr <- dfr }
+        out[[paste0("trend_", lv, "_f")]] <- Fs
+        out[[paste0("trend_", lv, "_p")]] <- stats::pf(Fs, q, dfr, lower.tail = FALSE)
+        if (lv == "m") { out$trend_m_q <- q; out$trend_m_dfr <- dfr }
         s2 <- (TSS - ESS) / dfr
         z <- sse[tag] / s2 - 1
         cg <- tapply(z, ucl[tag], sum)
@@ -264,34 +264,34 @@ diag_d1 <- function(uY, uM, tval, unit, cl, urows) {
           V <- G / (G - 1) * sum((cg - mean(cg))^2)
           if (V > 0) {
             tst <- sum(cg) / sqrt(V)
-            out[[paste0("d1_", lv, "_t")]] <- tst
-            out[[paste0("d1_", lv, "_p")]] <- stats::pt(tst, G - 1, lower.tail = FALSE)
-            out$d1_ref <- 1
-            out$d1_G <- G
+            out[[paste0("trend_", lv, "_t")]] <- tst
+            out[[paste0("trend_", lv, "_p")]] <- stats::pt(tst, G - 1, lower.tail = FALSE)
+            out$trend_ref <- 1
+            out$trend_G <- G
           }
         }
       }
     }
   }
-  out$d1_nunits <- sum(tag)
-  if (out$d1_nunits > 2) {
-    out$d1_corr <- stats::cor(slopes$m, slopes$y)
+  out$trend_nunits <- sum(tag)
+  if (out$trend_nunits > 2) {
+    out$trend_corr <- stats::cor(slopes$m, slopes$y)
     smc <- slopes$m - mean(slopes$m)
-    out$d1_slope <- sum(smc * (slopes$y - mean(slopes$y))) / sum(smc^2)
+    out$trend_slope <- sum(smc * (slopes$y - mean(slopes$y))) / sum(smc^2)
   }
   out
 }
 
 
-#' D4: event-time growth of the a-path and of the direct effect, with the
+#' Joint-growth test: event-time growth of the a-path and of the direct effect, with the
 #' corrected cluster SEs and the delta-method term for b
 #' @keywords internal
-diag_d4 <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_adj,
+diag_growth <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_adj,
                     minsupp, cvY, cvM, xs, adjgap, adjk, anticipation, smp, fs_args) {
-  nm <- c("d4_ne", "d4_a_slope", "d4_nde_slope", "d4_a_growth", "d4_nde_growth",
-          "d4_a_mean", "d4_nde_mean", "d4_a_se", "d4_a_z", "d4_a_p", "d4_nde_se",
-          "d4_nde_z", "d4_nde_p", "d4_flag", "d4_dir", "d4_G", "d4_esdiff",
-          "d4_nde_se_fixed", "d4_b_se", "d4_nde_bcov", "d4_bdiff")
+  nm <- c("growth_ne", "growth_a_slope", "growth_nde_slope", "growth_a_rate", "growth_nde_rate",
+          "growth_a_mean", "growth_nde_mean", "growth_a_se", "growth_a_z", "growth_a_p", "growth_nde_se",
+          "growth_nde_z", "growth_nde_p", "growth_flag", "growth_dir", "growth_G", "growth_esdiff",
+          "growth_nde_se_fixed", "growth_b_se", "growth_nde_bcov", "growth_bdiff")
   out <- stats::setNames(as.list(rep(NA_real_, length(nm))), nm)
   reldif <- function(a, b) abs(a - b) / (abs(b) + 1)
   slope <- function(xx, yy) { xc <- xx - mean(xx); sum(xc * (yy - mean(yy))) / sum(xc^2) }
@@ -311,20 +311,20 @@ diag_d4 <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_adj,
     levs <- sort(unique(et[keep]))
     a_e <- vapply(levs, function(e) mean(uM[keep & et == e]), numeric(1))
     t_e <- vapply(levs, function(e) mean(uY[keep & et == e]), numeric(1))
-    out$d4_ne <- length(levs)
+    out$growth_ne <- length(levs)
     etk[keep] <- et[keep]
     if (length(levs) >= 3) {
       aa <- a_e - uMbar0
       nde <- (t_e - uYbar0) - b_adj * aa
-      out$d4_a_mean <- mean(aa); out$d4_nde_mean <- mean(nde)
-      out$d4_a_slope <- slope(levs, aa); out$d4_nde_slope <- slope(levs, nde)
-      if (abs(out$d4_a_mean) > 1e-8) out$d4_a_growth <- out$d4_a_slope / abs(out$d4_a_mean)
-      if (abs(out$d4_nde_mean) > 1e-8) out$d4_nde_growth <- out$d4_nde_slope / abs(out$d4_nde_mean)
+      out$growth_a_mean <- mean(aa); out$growth_nde_mean <- mean(nde)
+      out$growth_a_slope <- slope(levs, aa); out$growth_nde_slope <- slope(levs, nde)
+      if (abs(out$growth_a_mean) > 1e-8) out$growth_a_rate <- out$growth_a_slope / abs(out$growth_a_mean)
+      if (abs(out$growth_nde_mean) > 1e-8) out$growth_nde_rate <- out$growth_nde_slope / abs(out$growth_nde_mean)
     }
   }
-  if (!(is.finite(out$d4_ne) && out$d4_ne >= 3 && is.finite(b_adj))) return(out)
+  if (!(is.finite(out$growth_ne) && out$growth_ne >= 3 && is.finite(b_adj))) return(out)
 
-  # influence of the adjusted b on itself (Stata _med2s_d4bpsi)
+  # influence of the adjusted b on itself (Stata _med2s_bpsi)
   psib <- rep(0, length(y))
   dp <- pseudo_treat(tr, unit, time, rep(TRUE, length(tr)),
                      gap = as.integer(adjgap + anticipation), k = as.integer(adjk))
@@ -353,9 +353,9 @@ diag_d4 <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_adj,
     psib[which(r1)] <- (z1 - mean(z1)) / (df1 * dd)
     psib[which(sub)[which(r0)]] <- -(z0 - mean(z0)) / (df0 * dd)
   }
-  out$d4_bdiff <- reldif(b_rep, b_adj)
+  out$growth_bdiff <- reldif(b_rep, b_adj)
 
-  # event-study scores on the estimation rows (Stata _med2s_d4es)
+  # event-study scores on the estimation rows (Stata _med2s_growthes)
   lev <- sort(unique(etk[est & !is.na(etk)]))
   K <- length(lev)
   if (K < 3) return(out)
@@ -379,18 +379,18 @@ diag_d4 <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_adj,
   gnf <- as.vector((AY - b_adj * AM) %*% bw)
   ga <- as.vector(AM %*% bw)
   gn <- gnf - sa * pb
-  out$d4_a_se <- sqrt(sum(ga^2)); out$d4_nde_se <- sqrt(sum(gn^2))
-  out$d4_G <- length(gs)
-  out$d4_nde_se_fixed <- sqrt(sum(gnf^2)); out$d4_b_se <- sqrt(sum(pb^2))
-  out$d4_nde_bcov <- sum(gnf * pb)
-  if (out$d4_a_se > 0 && out$d4_nde_se > 0) {
-    out$d4_a_z <- sa / out$d4_a_se; out$d4_nde_z <- sn / out$d4_nde_se
-    out$d4_a_p <- 2 * stats::pnorm(-abs(out$d4_a_z))
-    out$d4_nde_p <- 2 * stats::pnorm(-abs(out$d4_nde_z))
-    out$d4_flag <- as.integer(out$d4_a_p < 0.05 && out$d4_nde_p < 0.05)
-    out$d4_dir <- sign(sa * sn)
+  out$growth_a_se <- sqrt(sum(ga^2)); out$growth_nde_se <- sqrt(sum(gn^2))
+  out$growth_G <- length(gs)
+  out$growth_nde_se_fixed <- sqrt(sum(gnf^2)); out$growth_b_se <- sqrt(sum(pb^2))
+  out$growth_nde_bcov <- sum(gnf * pb)
+  if (out$growth_a_se > 0 && out$growth_nde_se > 0) {
+    out$growth_a_z <- sa / out$growth_a_se; out$growth_nde_z <- sn / out$growth_nde_se
+    out$growth_a_p <- 2 * stats::pnorm(-abs(out$growth_a_z))
+    out$growth_nde_p <- 2 * stats::pnorm(-abs(out$growth_nde_z))
+    out$growth_flag <- as.integer(out$growth_a_p < 0.05 && out$growth_nde_p < 0.05)
+    out$growth_dir <- sign(sa * sn)
   }
-  out$d4_esdiff <- max(reldif(sa, out$d4_a_slope), reldif(sn, out$d4_nde_slope))
+  out$growth_esdiff <- max(reldif(sa, out$growth_a_slope), reldif(sn, out$growth_nde_slope))
   out
 }
 
@@ -411,14 +411,14 @@ print.med2s_diag <- function(x, ...) {
     print(x$placebo, digits = 4, row.names = FALSE)
   }
   if ("trend" %in% x$tests) {
-    cat("TREND (D1): M F", f(x$d1_m_f, 3), " p", f(x$d1_m_p), "   Y F", f(x$d1_y_f, 3),
-        " p", f(x$d1_y_p), "\n")
-    cat(if (isTRUE(x$d1_flag == 1)) "  -> UNIT TRENDS IN M: report as a limitation.\n"
+    cat("UNIT TRENDS: M F", f(x$trend_m_f, 3), " p", f(x$trend_m_p), "   Y F", f(x$trend_y_f, 3),
+        " p", f(x$trend_y_p), "\n")
+    cat(if (isTRUE(x$trend_flag == 1)) "  -> UNIT TRENDS IN M: report as a limitation.\n"
         else "  -> no unit trends detected in M.\n")
-    cat("TREND (D4):", x$d4_ne, "event times; a-slope", f(x$d4_a_slope), "p", f(x$d4_a_p),
-        "; direct-effect slope", f(x$d4_nde_slope), "p", f(x$d4_nde_p), "\n")
-    if (isTRUE(x$d4_flag == 1)) cat("  -> JOINT GROWTH: predicted b bias",
-                                    if (x$d4_dir > 0) "UPWARD" else "DOWNWARD", "\n")
+    cat("JOINT GROWTH:", x$growth_ne, "event times; a-slope", f(x$growth_a_slope), "p", f(x$growth_a_p),
+        "; direct-effect slope", f(x$growth_nde_slope), "p", f(x$growth_nde_p), "\n")
+    if (isTRUE(x$growth_flag == 1)) cat("  -> JOINT GROWTH: predicted b bias",
+                                    if (x$growth_dir > 0) "UPWARD" else "DOWNWARD", "\n")
   }
   if ("clusters" %in% x$tests) {
     cat("CLUSTERS: G", x$cl_G, " treated", x$cl_G_treated, " units", x$cl_units,
