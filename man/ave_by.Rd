@@ -4,7 +4,7 @@
 \alias{ave_by}
 \title{Group means, expanded back to the original length}
 \usage{
-ave_by(x, g)
+ave_by(x, g, w = NULL)
 }
 \description{
 Group means, expanded back to the original length

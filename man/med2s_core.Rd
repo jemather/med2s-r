@@ -4,7 +4,17 @@
 \alias{med2s_core}
 \title{Mediation combination on residualised data}
 \usage{
-med2s_core(uY, uM, mlev, tr, unit, est, covars = NULL, version = "dev")
+med2s_core(
+  uY,
+  uM,
+  mlev,
+  tr,
+  unit,
+  est,
+  covars = NULL,
+  version = "dev",
+  w = NULL
+)
 }
 \description{
 The R counterpart of Stata's `_med2s_core`, restricted to `bpath("within")`.

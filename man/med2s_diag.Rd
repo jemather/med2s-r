@@ -26,7 +26,8 @@ med2s_diag(
   sigcrit = 1.645,
   keep_singletons = FALSE,
   engine = c("auto", "internal", "fixest"),
-  tol = med2s_tol_default()
+  tol = med2s_tol_default(),
+  weights = NULL
 )
 }
 \arguments{
@@ -78,6 +79,12 @@ installed, else the reference engine. See [med2s_engine()].}
 
 \item{tol}{first-stage convergence tolerance; see [med2s_firststage()]
 and [med2s_tol_default()].}
+
+\item{weights}{optional column name of nonnegative weights, constant
+within each unit (Stata 1.1.0 `[pweight]`/`[aweight]`, which give the
+same results). Every first stage is weighted least squares; Total, a,
+NIE and NDE become weighted averages over treated rows. Units with
+weight 0 are left out.}
 }
 \value{
 an object of class `med2s_diag`: a list of scalars, plus `placebo`
@@ -99,4 +106,11 @@ first-stage-corrected cluster SE. Its correction term for cluster g,
 values of a first stage whose outcome is the stage-1 residual on cluster
 g's fit rows and zero elsewhere. The identity is exact; it lets the
 package's own first-stage engines do the solving.
+
+With `weights` (Stata 1.1.0) every first stage is weighted, the identity
+above uses the weighted fit and both score terms carry the row weight; the
+anticipation ATTs and the event-time profiles are weighted means. The
+unit-trend statistic still counts each unit once (it tests whether units
+have their own trends); its slope and correlation are weighted. Effective G
+uses weight shares.
 }

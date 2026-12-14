@@ -4,7 +4,7 @@
 \alias{within_moments}
 \title{Within-unit second moments on one row set}
 \usage{
-within_moments(uy, um, unit, rows, covars = NULL)
+within_moments(uy, um, unit, rows, covars = NULL, w = NULL)
 }
 \arguments{
 \item{uy, um}{numeric vectors (full length).}
@@ -17,6 +17,11 @@ within_moments(uy, um, unit, rows, covars = NULL)
   unit before the moments are formed.
 `rm` is the partialled mediator residual on the rows used, `NA` elsewhere.
 It is Stata's `genrm()`, and the signal test consumes it.}
+
+\item{w}{optional weights (full length; Stata 1.1.0). Unit means become
+weighted means, the sums carry the weight, and `df` is
+`sum(w) - sum over units of the unit's mean weight - nx * mean(w)`,
+which is `n - q` unweighted.}
 }
 \value{
 list with `slope`, `cov`, `var`, `n`, `q`, `df`, `nunit`, `rm`,

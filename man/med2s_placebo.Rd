@@ -24,7 +24,8 @@ med2s_placebo(
   clvar = unit,
   tol = med2s_tol_default(),
   uY,
-  uM
+  uM,
+  w = NULL
 )
 }
 \description{

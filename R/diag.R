@@ -15,6 +15,13 @@
 #' g's fit rows and zero elsewhere. The identity is exact; it lets the
 #' package's own first-stage engines do the solving.
 #'
+#' With `weights` (Stata 1.1.0) every first stage is weighted, the identity
+#' above uses the weighted fit and both score terms carry the row weight; the
+#' anticipation ATTs and the event-time profiles are weighted means. The
+#' unit-trend statistic still counts each unit once (it tests whether units
+#' have their own trends); its slope and correlation are weighted. Effective G
+#' uses weight shares.
+#'
 #' @inheritParams med2s
 #' @param tests any of `"anticipation"`, `"placebo"`, `"trend"`,
 #'   `"clusters"`; default all four.
@@ -34,18 +41,24 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
                        gap = 0:3, k = 3L, antk = 2L, minsupp = 0.5,
                        sigcrit = 1.645, keep_singletons = FALSE,
                        engine = c("auto", "internal", "fixest"),
-                       tol = med2s_tol_default()) {
+                       tol = med2s_tol_default(), weights = NULL) {
   engine <- med2s_engine(engine)
   bad <- setdiff(tests, c("anticipation", "placebo", "trend", "clusters"))
   if (length(bad)) stop("unknown test(s): ", paste(bad, collapse = ", "))
 
   # sample before anticipation(): complete on everything (Stata touse0)
-  need <- c(yname, mname, treatment, idname, tname, x, covars, covars_m, cluster_var)
+  need <- c(yname, mname, treatment, idname, tname, x, covars, covars_m, cluster_var, weights)
   miss <- setdiff(need, names(data))
   if (length(miss)) stop("column(s) not found: ", paste(miss, collapse = ", "))
   cc <- stats::complete.cases(data[, need, drop = FALSE])
   if (is.character(data[[cluster_var]])) cc <- cc & nzchar(data[[cluster_var]])
   d0 <- data[cc, , drop = FALSE]
+  w0 <- NULL
+  if (!is.null(weights)) {
+    cw <- check_weights(d0, weights, idname)
+    d0 <- cw$d
+    w0 <- cw$w
+  }
   tr0 <- as.logical(d0[[treatment]])
 
   # after anticipation(): what the first stages see (Stata touse)
@@ -53,6 +66,7 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
   time0 <- as.integer(factor(d0[[tname]]))
   drop_a <- antic_rows(tr0, unit0, time0, rep(TRUE, nrow(d0)), as.integer(anticipation))
   d <- d0[!drop_a, , drop = FALSE]
+  w <- if (is.null(w0)) NULL else w0[!drop_a]
   y <- as.numeric(d[[yname]]); m <- as.numeric(d[[mname]])
   tr <- as.logical(d[[treatment]])
   unit <- as.integer(factor(d[[idname]]))
@@ -62,7 +76,7 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
   cvY <- if (is.null(covars))   NULL else d[, covars,   drop = FALSE]
   cvM <- if (is.null(covars_m)) NULL else d[, covars_m, drop = FALSE]
   xs  <- if (is.null(x))        NULL else d[, x,        drop = FALSE]
-  fs_args <- list(keep_singletons = keep_singletons, engine = engine, tol = tol)
+  fs_args <- list(keep_singletons = keep_singletons, engine = engine, tol = tol, w = w)
 
   out <- list(anticipation = as.integer(anticipation), antic_n = sum(drop_a))
   mopts <- list(yname = yname, mname = mname, treatment = treatment,
@@ -70,7 +84,7 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
                 covars = covars, covars_m = covars_m, x = x,
                 anticipation = anticipation, sigcrit = sigcrit,
                 keep_singletons = keep_singletons, engine = engine, tol = tol,
-                warn_grid = FALSE)
+                warn_grid = FALSE, weights = weights)
 
   # ---- anticipation: pre-adoption ATTs at gap 0, corrected cluster SE ----
   if ("anticipation" %in% tests) {
@@ -82,8 +96,10 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
     for (v in c("total", "a")) {
       yy <- if (v == "total") y else m
       cv <- if (v == "total") cvY else cvM
+      fa <- fs_args
+      if (!is.null(w)) fa$w <- w[sub]
       a <- diag_att(yy[sub], unit[sub], time[sub], dp[sub], cl[sub],
-                    if (is.null(cv)) NULL else cv[sub, , drop = FALSE], fs_args)
+                    if (is.null(cv)) NULL else cv[sub, , drop = FALSE], fa)
       z <- a$b / a$se
       out[[paste0("ant_", v)]]      <- a$b
       out[[paste0("ant_", v, "_se")]] <- a$se
@@ -120,13 +136,13 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
   if ("trend" %in% tests) {
     smp <- med2s_sample(unit, time, in_fit = !tr, keep_singletons = keep_singletons)
     fsY <- med2s_firststage(y, unit, time, !tr, covars = cvY, engine = engine,
-                            tol = tol, sample = smp)
+                            tol = tol, sample = smp, w = w)
     fsM <- med2s_firststage(m, unit, time, !tr, covars = cvM, engine = engine,
-                            tol = tol, sample = smp)
+                            tol = tol, sample = smp, w = w)
     uY <- fsY$u; uM <- fsM$u
     est <- !is.na(uY) & !is.na(uM)
     trrows <- est & tr; urows <- est & !tr
-    out <- c(out, diag_trend(uY, uM, tval, unit, cl, urows))
+    out <- c(out, diag_trend(uY, uM, tval, unit, cl, urows, w = w))
     out$trend_flag <- as.integer(isTRUE(out$trend_m_p < 0.05))
     b_adj <- do.call(med2s, c(list(data = d0, adjust = "placebo", adjgap = adjgap,
                                    adjk = adjk), mopts))$b_dev
@@ -137,10 +153,16 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
 
   # ---- clusters ----
   if ("clusters" %in% tests) {
-    ns <- tabulate(cl)
-    ns <- ns[ns > 0]
-    n <- length(cl)
-    hhi <- sum((ns / n)^2)
+    if (is.null(w)) {
+      ns <- tabulate(cl)
+      ns <- ns[ns > 0]
+      n <- length(cl)
+      hhi <- sum((ns / n)^2)
+    } else {
+      # weighted: shares of the total weight
+      ns <- as.vector(rowsum(w, cl))
+      hhi <- sum((ns / sum(ns))^2)
+    }
     cmin <- tapply(cl, unit, min); cmax <- tapply(cl, unit, max)
     out$cl_G <- length(ns)
     out$cl_G_treated <- length(unique(cl[tr]))
@@ -150,6 +172,7 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
     out$cl_nested <- as.integer(all(cmin == cmax))
   }
   out$tests <- tests
+  out$weights <- weights
   class(out) <- "med2s_diag"
   out
 }
@@ -162,19 +185,23 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
 #' first-stage-corrected SEs of [med2s_diag()].
 #' @keywords internal
 fe_predict_multi <- function(Y, unit, time, fit_rows, covars = NULL,
-                             engine = "internal", tol = med2s_tol_default()) {
+                             engine = "internal", tol = med2s_tol_default(), w = NULL) {
   Y <- as.matrix(Y)
   if (engine == "internal") {
     dd <- data.frame(.u = factor(unit), .t = factor(time))
     if (!is.null(covars)) dd <- cbind(dd, as.data.frame(covars))
     mm <- stats::model.matrix(~ ., data = dd)
-    fit <- stats::lm.fit(mm[fit_rows, , drop = FALSE], Y[fit_rows, , drop = FALSE])
+    fit <- if (is.null(w)) {
+      stats::lm.fit(mm[fit_rows, , drop = FALSE], Y[fit_rows, , drop = FALSE])
+    } else {
+      stats::lm.wfit(mm[fit_rows, , drop = FALSE], Y[fit_rows, , drop = FALSE], w[fit_rows])
+    }
     B <- as.matrix(fit$coefficients)
     B[is.na(B)] <- 0
     return(mm %*% B)
   }
   vapply(seq_len(ncol(Y)), function(j)
-    fe_predict_fixest(Y[, j], unit, time, fit_rows, covars, tol = tol),
+    fe_predict_fixest(Y[, j], unit, time, fit_rows, covars, tol = tol, w = w),
     numeric(nrow(Y)))
 }
 
@@ -191,13 +218,17 @@ diag_scores <- function(X2, u2, e1, rows, fit, cl, unit, time, covars, fs_args) 
   gs <- sort(unique(cl[rows | fit]))
   Yg <- vapply(gs, function(g) ifelse(fit & cl == g, e1, 0), numeric(length(cl)))
   Yg <- matrix(Yg, nrow = length(cl))
+  ww <- fs_args$w
   yhat <- fe_predict_multi(Yg, unit, time, fit, covars,
-                           engine = fs_args$engine, tol = fs_args$tol)
+                           engine = fs_args$engine, tol = fs_args$tol, w = ww)
   A <- matrix(0, length(gs), ncol(X2))
   r <- which(rows)
-  own <- rowsum(X2[r, , drop = FALSE] * u2[r], factor(cl[r], levels = gs), reorder = TRUE)
+  # weighted (1.1.0): both terms carry the row weight, and yhat is the
+  # weighted first-stage fit (Stata _med2s_hdfe_S with s.w)
+  wr <- if (is.null(ww)) 1 else ww[r]
+  own <- rowsum(X2[r, , drop = FALSE] * (wr * u2[r]), factor(cl[r], levels = gs), reorder = TRUE)
   A[match(rownames(own), as.character(gs)), ] <- own
-  corr <- t(yhat[r, , drop = FALSE]) %*% X2[r, , drop = FALSE]
+  corr <- t(yhat[r, , drop = FALSE] * wr) %*% X2[r, , drop = FALSE]
   A - corr
 }
 
@@ -207,23 +238,30 @@ diag_scores <- function(X2, u2, e1, rows, fit, cl, unit, time, covars, fs_args) 
 diag_att <- function(y, unit, time, dp, cl, covars, fs_args) {
   u_s <- as.integer(factor(unit)); t_s <- as.integer(factor(time))
   smp <- med2s_sample(u_s, t_s, in_fit = !dp, keep_singletons = fs_args$keep_singletons)
+  w <- fs_args$w
   fs <- med2s_firststage(y, u_s, t_s, !dp, covars = covars, engine = fs_args$engine,
-                         tol = fs_args$tol, sample = smp)
+                         tol = fs_args$tol, sample = smp, w = w)
   u <- fs$u
   fit <- smp$keep_fit & !is.na(u)
   rows <- dp & !is.na(u)
-  b <- mean(u[rows])
+  if (is.null(w)) {
+    b <- mean(u[rows])
+    den <- sum(rows)
+  } else {
+    den <- sum(w[rows])
+    b <- sum(w[rows] * u[rows]) / den
+  }
   u2 <- ifelse(rows, u - b, NA_real_)
   e1 <- ifelse(fit, u, 0)
   A <- diag_scores(as.numeric(rows), ifelse(rows, u2, 0), e1, rows, fit, cl,
                    u_s, t_s, covars, fs_args)
-  list(b = b, se = sqrt(sum(A^2)) / sum(rows))
+  list(b = b, se = sqrt(sum(A^2)) / den)
 }
 
 
 #' Unit-trend test: unit-specific trends in untreated first-stage residuals
 #' @keywords internal
-diag_trend <- function(uY, uM, tval, unit, cl, urows) {
+diag_trend <- function(uY, uM, tval, unit, cl, urows, w = NULL) {
   out <- list(trend_m_share = NA_real_, trend_y_share = NA_real_, trend_m_f = NA_real_,
               trend_y_f = NA_real_, trend_m_p = NA_real_, trend_y_p = NA_real_,
               trend_m_q = NA_real_, trend_m_dfr = NA_real_, trend_corr = NA_real_,
@@ -275,9 +313,20 @@ diag_trend <- function(uY, uM, tval, unit, cl, urows) {
   }
   out$trend_nunits <- sum(tag)
   if (out$trend_nunits > 2) {
-    out$trend_corr <- stats::cor(slopes$m, slopes$y)
-    smc <- slopes$m - mean(slopes$m)
-    out$trend_slope <- sum(smc * (slopes$y - mean(slopes$y))) / sum(smc^2)
+    if (is.null(w)) {
+      out$trend_corr <- stats::cor(slopes$m, slopes$y)
+      smc <- slopes$m - mean(slopes$m)
+      out$trend_slope <- sum(smc * (slopes$y - mean(slopes$y))) / sum(smc^2)
+    } else {
+      # weighted by the unit weights (Stata correlate/regress [aw]); the
+      # statistic above still counts each unit once
+      wu <- tapply(w[urows], f, function(z) z[1])[tag]
+      smc <- slopes$m - sum(wu * slopes$m) / sum(wu)
+      syc <- slopes$y - sum(wu * slopes$y) / sum(wu)
+      sxy <- sum(wu * smc * syc)
+      out$trend_corr <- sxy / sqrt(sum(wu * smc^2) * sum(wu * syc^2))
+      out$trend_slope <- sxy / sum(wu * smc^2)
+    }
   }
   out
 }
@@ -300,7 +349,9 @@ diag_growth <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_
   ag <- tapply(time[tr], unit[tr], min)
   aix[as.integer(names(ag))] <- ag
   et <- time - aix[unit]
-  uMbar0 <- mean(uM[urows]); uYbar0 <- mean(uY[urows])
+  w <- fs_args$w
+  wmean <- function(v, rows) if (is.null(w)) mean(v[rows]) else sum(w[rows] * v[rows]) / sum(w[rows])
+  uMbar0 <- wmean(uM, urows); uYbar0 <- wmean(uY, urows)
   base <- trrows & !is.na(et) & et >= 0
   ne_tab <- table(et[base])
   n0 <- if ("0" %in% names(ne_tab)) as.numeric(ne_tab[["0"]]) else NA_real_
@@ -309,8 +360,8 @@ diag_growth <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_
     ok_lev <- as.numeric(names(ne_tab)[ne_tab >= minsupp * n0])
     keep <- base & et %in% ok_lev
     levs <- sort(unique(et[keep]))
-    a_e <- vapply(levs, function(e) mean(uM[keep & et == e]), numeric(1))
-    t_e <- vapply(levs, function(e) mean(uY[keep & et == e]), numeric(1))
+    a_e <- vapply(levs, function(e) wmean(uM, keep & et == e), numeric(1))
+    t_e <- vapply(levs, function(e) wmean(uY, keep & et == e), numeric(1))
     out$growth_ne <- length(levs)
     etk[keep] <- et[keep]
     if (length(levs) >= 3) {
@@ -330,28 +381,36 @@ diag_growth <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_
                      gap = as.integer(adjgap + anticipation), k = as.integer(adjk))
   sub <- !tr
   u_s <- as.integer(factor(unit[sub])); t_s <- as.integer(factor(time[sub]))
+  w_s <- if (is.null(w)) NULL else w[sub]
   smp_p <- med2s_sample(u_s, t_s, in_fit = !dp[sub], keep_singletons = fs_args$keep_singletons)
   fYp <- med2s_firststage(y[sub], u_s, t_s, !dp[sub],
                           covars = if (is.null(cvY)) NULL else cvY[sub, , drop = FALSE],
-                          engine = fs_args$engine, tol = fs_args$tol, sample = smp_p)
+                          engine = fs_args$engine, tol = fs_args$tol, sample = smp_p, w = w_s)
   fMp <- med2s_firststage(m[sub], u_s, t_s, !dp[sub],
                           covars = if (is.null(cvM)) NULL else cvM[sub, , drop = FALSE],
-                          engine = fs_args$engine, tol = fs_args$tol, sample = smp_p)
+                          engine = fs_args$engine, tol = fs_args$tol, sample = smp_p, w = w_s)
   pl_s <- !is.na(fYp$u) & !is.na(fMp$u) & dp[sub]
-  m1 <- within_moments(uY, uM, unit, trrows, xs)
+  m1 <- within_moments(uY, uM, unit, trrows, xs, w = w)
   m0 <- within_moments(fYp$u, fMp$u, u_s, pl_s,
-                       if (is.null(xs)) NULL else xs[sub, , drop = FALSE])
+                       if (is.null(xs)) NULL else xs[sub, , drop = FALSE], w = w_s)
   r1 <- m1$rows; r0 <- m0$rows
+  w1 <- if (is.null(w)) rep(1, sum(r1)) else w[r1]
+  w0 <- if (is.null(w)) rep(1, sum(r0)) else w_s[r0]
   pxy1 <- (m1$ry * m1$rm)[r1]; pxx1 <- (m1$rm^2)[r1]
   pxy0 <- (m0$ry * m0$rm)[r0]; pxx0 <- (m0$rm^2)[r0]
   df1 <- m1$df; df0 <- m0$df
-  v1 <- sum(pxx1) / df1; v0 <- sum(pxx0) / df0; dd <- v1 - v0
+  v1 <- sum(w1 * pxx1) / df1; v0 <- sum(w0 * pxx0) / df0; dd <- v1 - v0
   b_rep <- NA_real_
   if (df1 > 0 && df0 > 0 && is.finite(dd) && dd > 0) {
-    b_rep <- (sum(pxy1) / df1 - sum(pxy0) / df0) / dd
+    b_rep <- (sum(w1 * pxy1) / df1 - sum(w0 * pxy0) / df0) / dd
     z1 <- pxy1 - b_rep * pxx1; z0 <- pxy0 - b_rep * pxx0
-    psib[which(r1)] <- (z1 - mean(z1)) / (df1 * dd)
-    psib[which(sub)[which(r0)]] <- -(z0 - mean(z0)) / (df0 * dd)
+    if (is.null(w)) {
+      psib[which(r1)] <- (z1 - mean(z1)) / (df1 * dd)
+      psib[which(sub)[which(r0)]] <- -(z0 - mean(z0)) / (df0 * dd)
+    } else {
+      psib[which(r1)] <- w1 * (z1 - sum(w1 * z1) / sum(w1)) / (df1 * dd)
+      psib[which(sub)[which(r0)]] <- -w0 * (z0 - sum(w0 * z0) / sum(w0)) / (df0 * dd)
+    }
   }
   out$growth_bdiff <- reldif(b_rep, b_adj)
 
@@ -362,9 +421,11 @@ diag_growth <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_
   X2 <- vapply(lev, function(L) as.numeric(est & !is.na(etk) & etk == L), numeric(length(y)))
   X2 <- matrix(X2, nrow = length(y))
   r <- which(est)
-  bread <- solve(crossprod(X2[r, , drop = FALSE]))
-  by <- bread %*% crossprod(X2[r, , drop = FALSE], uY[r])
-  bm <- bread %*% crossprod(X2[r, , drop = FALSE], uM[r])
+  wr <- if (is.null(w)) rep(1, length(r)) else w[r]
+  X2w <- X2[r, , drop = FALSE] * wr
+  bread <- solve(crossprod(X2[r, , drop = FALSE], X2w))
+  by <- bread %*% crossprod(X2w, uY[r])
+  bm <- bread %*% crossprod(X2w, uM[r])
   u2y <- ifelse(est, uY - as.vector(X2 %*% by), 0)
   u2m <- ifelse(est, uM - as.vector(X2 %*% bm), 0)
   fit <- est & !tr

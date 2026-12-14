@@ -11,7 +11,8 @@ fe_predict_multi(
   fit_rows,
   covars = NULL,
   engine = "internal",
-  tol = med2s_tol_default()
+  tol = med2s_tol_default(),
+  w = NULL
 )
 }
 \description{

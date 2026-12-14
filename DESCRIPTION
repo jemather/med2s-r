@@ -1,6 +1,6 @@
 Package: med2s
 Title: Mediation in Staggered-Adoption Difference-in-Differences
-Version: 1.0.0
+Version: 1.1.0
 Authors@R: person("Ted", "Matherly", email = "jemather@gmail.com", role = c("aut", "cre"))
 Description: Estimates natural direct and indirect effects (mediation) in
     staggered-adoption difference-in-differences designs. The outcome and the

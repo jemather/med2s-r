@@ -4,7 +4,7 @@
 \alias{med2s_sigse}
 \title{Cluster-robust SE of d = v1 - v0, for the signal test}
 \usage{
-med2s_sigse(r1, r0, rows1, rows0, df1, df0, clvar)
+med2s_sigse(r1, r0, rows1, rows0, df1, df0, clvar, w = NULL)
 }
 \arguments{
 \item{r1, r0}{partialled mediator residuals (full length; `NA` off-sample).}
@@ -15,6 +15,10 @@ med2s_sigse(r1, r0, rows1, rows0, df1, df0, clvar)
 
 \item{clvar}{cluster identifier (full length). Stata uses `cluster()` when
 given and the unit id otherwise.}
+
+\item{w}{optional weights (full length; Stata 1.1.0): `d` uses weighted
+sums, each row's influence is `w (r^2 - m)/df` with `m` the weighted mean
+of `r^2`.}
 }
 \value{
 list with `d`, `se`, `G`.

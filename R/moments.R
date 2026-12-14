@@ -18,10 +18,14 @@
 #' `rm` is the partialled mediator residual on the rows used, `NA` elsewhere.
 #' It is Stata's `genrm()`, and the signal test consumes it.
 #'
+#' @param w optional weights (full length; Stata 1.1.0). Unit means become
+#'   weighted means, the sums carry the weight, and `df` is
+#'   `sum(w) - sum over units of the unit's mean weight - nx * mean(w)`,
+#'   which is `n - q` unweighted.
 #' @return list with `slope`, `cov`, `var`, `n`, `q`, `df`, `nunit`, `rm`,
 #'   `ry` (the partialled outcome residual), `rows`.
 #' @keywords internal
-within_moments <- function(uy, um, unit, rows, covars = NULL) {
+within_moments <- function(uy, um, unit, rows, covars = NULL, w = NULL) {
   rows <- rows & !is.na(uy) & !is.na(um)
   if (!is.null(covars)) rows <- rows & stats::complete.cases(covars)
 
@@ -38,31 +42,50 @@ within_moments <- function(uy, um, unit, rows, covars = NULL) {
 
   y <- uy[rows]
   m <- um[rows]
+  wr <- if (is.null(w)) NULL else w[rows]
 
   if (is.null(covars)) {
     # demean within unit
-    ry <- y - ave_by(y, u)
-    rm <- m - ave_by(m, u)
+    ry <- y - ave_by(y, u, wr)
+    rm <- m - ave_by(m, u, wr)
   } else {
     # absorb unit FE and the covariates from both sides
     cv <- as.matrix(as.data.frame(covars)[rows, , drop = FALSE])
     mm <- cbind(stats::model.matrix(~ factor(u)), cv)
-    ry <- stats::lm.fit(mm, y)$residuals
-    rm <- stats::lm.fit(mm, m)$residuals
+    if (is.null(wr)) {
+      ry <- stats::lm.fit(mm, y)$residuals
+      rm <- stats::lm.fit(mm, m)$residuals
+    } else {
+      # lm.wfit's residuals are on the original scale
+      ry <- stats::lm.wfit(mm, y, wr)$residuals
+      rm <- stats::lm.wfit(mm, m, wr)$residuals
+    }
   }
 
   out$rm[rows] <- rm
   out$ry <- rep(NA_real_, length(uy))
   out$ry[rows] <- ry
 
-  sxy <- sum(ry * rm)
-  sxx <- sum(rm^2)
   dfr <- n - q
+  if (is.null(wr)) {
+    sxy <- sum(ry * rm)
+    sxx <- sum(rm^2)
+    dfw <- dfr
+  } else {
+    sxy <- sum(wr * ry * rm)
+    sxx <- sum(wr * rm^2)
+    W <- sum(wr)
+    unit_w <- rowsum(wr, u, reorder = FALSE) / rowsum(rep.int(1, n), u, reorder = FALSE)
+    dfw <- W - sum(unit_w) - nx * W / n
+    out$df <- dfw
+    out$w <- rep(NA_real_, length(uy))
+    out$w[rows] <- wr
+  }
 
-  if (dfr > 0 && sxx > 0) {
+  if (dfr > 0 && dfw > 0 && sxx > 0) {
     out$slope <- sxy / sxx
-    out$cov   <- sxy / dfr
-    out$var   <- sxx / dfr
+    out$cov   <- sxy / dfw
+    out$var   <- sxx / dfw
   }
   out
 }
@@ -70,9 +93,14 @@ within_moments <- function(uy, um, unit, rows, covars = NULL) {
 
 #' Group means, expanded back to the original length
 #' @keywords internal
-ave_by <- function(x, g) {
-  s <- rowsum(x, g, reorder = FALSE)
-  n <- rowsum(rep.int(1, length(x)), g, reorder = FALSE)
+ave_by <- function(x, g, w = NULL) {
+  if (is.null(w)) {
+    s <- rowsum(x, g, reorder = FALSE)
+    n <- rowsum(rep.int(1, length(x)), g, reorder = FALSE)
+  } else {
+    s <- rowsum(w * x, g, reorder = FALSE)
+    n <- rowsum(w, g, reorder = FALSE)
+  }
   (s / n)[match(g, as.integer(rownames(s)))]
 }
 
@@ -146,9 +174,12 @@ pseudo_treat <- function(treated, unit, time, rows, gap = 1L, k = 3L) {
 #' @param df1,df0 degrees of freedom from the two [within_moments()] calls.
 #' @param clvar cluster identifier (full length). Stata uses `cluster()` when
 #'   given and the unit id otherwise.
+#' @param w optional weights (full length; Stata 1.1.0): `d` uses weighted
+#'   sums, each row's influence is `w (r^2 - m)/df` with `m` the weighted mean
+#'   of `r^2`.
 #' @return list with `d`, `se`, `G`.
 #' @keywords internal
-med2s_sigse <- function(r1, r0, rows1, rows0, df1, df0, clvar) {
+med2s_sigse <- function(r1, r0, rows1, rows0, df1, df0, clvar, w = NULL) {
   out <- list(d = NA_real_, se = NA_real_, G = NA_real_)
 
   e1 <- ifelse(rows1 & !is.na(r1), r1^2, NA_real_)
@@ -162,13 +193,21 @@ med2s_sigse <- function(r1, r0, rows1, rows0, df1, df0, clvar) {
     return(out)
   }
 
-  m1 <- mean(e1[k1]); m0 <- mean(e0[k0])
-  out$d <- sum(e1[k1]) / df1 - sum(e0[k0]) / df0
+  w1 <- if (is.null(w)) rep.int(1, n1) else w[k1]
+  w0 <- if (is.null(w)) rep.int(1, n0) else w[k0]
+  if (is.null(w)) {
+    m1 <- mean(e1[k1]); m0 <- mean(e0[k0])
+    out$d <- sum(e1[k1]) / df1 - sum(e0[k0]) / df0
+  } else {
+    s1 <- sum(w1 * e1[k1]); s0 <- sum(w0 * e0[k0])
+    m1 <- s1 / sum(w1); m0 <- s0 / sum(w0)
+    out$d <- s1 / df1 - s0 / df0
+  }
 
   # rows1 and rows0 are disjoint by construction (treated vs pseudo-treated)
   zi <- rep(NA_real_, length(r1))
-  zi[k1] <- (e1[k1] - m1) / df1
-  zi[k0] <- -(e0[k0] - m0) / df0
+  zi[k1] <- w1 * (e1[k1] - m1) / df1
+  zi[k0] <- -w0 * (e0[k0] - m0) / df0
 
   keep <- !is.na(zi)
   g <- as.character(clvar)[keep]

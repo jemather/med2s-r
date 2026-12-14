@@ -4,7 +4,7 @@
 \alias{orth_defect}
 \title{Largest within-level residual mean on the fit sample}
 \usage{
-orth_defect(u, unit, time, fit_rows)
+orth_defect(u, unit, time, fit_rows, w = NULL)
 }
 \description{
 Zero in exact arithmetic (SPEC 3.7(2)); used as a convergence read-out.

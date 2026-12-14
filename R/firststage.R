@@ -93,6 +93,9 @@ med2s_engine <- function(engine = c("auto", "internal", "fixest")) {
 #'   every absorbed factor, so a large value means the solver stopped early.
 #' @param sample optionally a precomputed [med2s_sample()] result, to avoid
 #'   recomputing it for the outcome and the mediator separately.
+#' @param w optional positive weights (length n): the fit is weighted least
+#'   squares (Stata 1.1.0 `[pweight]`/`[aweight]`), and the orthogonality
+#'   read-out uses weighted within-level means.
 #' @return list of class `med2s_firststage`:
 #'   \item{u}{numeric, the residual; `NA` on unidentified rows}
 #'   \item{sample}{the [med2s_sample()] result used}
@@ -105,7 +108,7 @@ med2s_firststage <- function(x, unit, time, in_fit, covars = NULL,
                              keep_singletons = FALSE,
                              engine = c("auto", "internal", "fixest"),
                              tol = med2s_tol_default(), warn_orth = TRUE,
-                             sample = NULL) {
+                             sample = NULL, w = NULL) {
   engine <- med2s_engine(engine)
   n <- length(x)
   stopifnot(length(unit) == n, length(time) == n, length(in_fit) == n)
@@ -125,8 +128,8 @@ med2s_firststage <- function(x, unit, time, in_fit, covars = NULL,
 
   xhat <- switch(
     engine,
-    internal = fe_predict_internal(x, unit, time, fit_rows, covars),
-    fixest   = fe_predict_fixest(x, unit, time, fit_rows, covars, tol = tol)
+    internal = fe_predict_internal(x, unit, time, fit_rows, covars, w = w),
+    fixest   = fe_predict_fixest(x, unit, time, fit_rows, covars, tol = tol, w = w)
   )
 
   u <- x - xhat
@@ -134,7 +137,7 @@ med2s_firststage <- function(x, unit, time, in_fit, covars = NULL,
   # SPEC 3.7(2): in exact arithmetic the fit-sample residuals sum to zero
   # within every level of every absorbed factor. Whatever this returns above
   # zero is solver error, and it caps how closely two engines can agree.
-  orth <- orth_defect(u, unit, time, fit_rows)
+  orth <- orth_defect(u, unit, time, fit_rows, w = w)
   if (warn_orth && is.finite(orth) && orth > 1e-7) {
     warning("first stage (", engine, "): residuals are not orthogonal to the ",
             "absorbed structure (max within-level mean ", format(orth, digits = 3),
@@ -155,13 +158,14 @@ med2s_firststage <- function(x, unit, time, in_fit, covars = NULL,
 #'
 #' Zero in exact arithmetic (SPEC 3.7(2)); used as a convergence read-out.
 #' @keywords internal
-orth_defect <- function(u, unit, time, fit_rows) {
+orth_defect <- function(u, unit, time, fit_rows, w = NULL) {
   r <- u[fit_rows]
   if (!length(r) || anyNA(r)) return(NA_real_)
-  d <- abs(mean(r))
+  wr <- if (is.null(w)) rep.int(1, length(r)) else w[fit_rows]
+  d <- abs(sum(wr * r) / sum(wr))
   for (g in list(unit[fit_rows], time[fit_rows])) {
-    s <- rowsum(r, g, reorder = FALSE)
-    n <- rowsum(rep.int(1, length(r)), g, reorder = FALSE)
+    s <- rowsum(wr * r, g, reorder = FALSE)
+    n <- rowsum(wr, g, reorder = FALSE)
     d <- max(d, max(abs(s / n)))
   }
   d
@@ -178,7 +182,7 @@ orth_defect <- function(u, unit, time, fit_rows) {
 #' never reaches a returned estimate.
 #'
 #' @keywords internal
-fe_predict_internal <- function(x, unit, time, fit_rows, covars = NULL) {
+fe_predict_internal <- function(x, unit, time, fit_rows, covars = NULL, w = NULL) {
   d <- data.frame(.u = factor(unit), .t = factor(time))
   if (!is.null(covars)) d <- cbind(d, as.data.frame(covars))
 
@@ -190,7 +194,11 @@ fe_predict_internal <- function(x, unit, time, fit_rows, covars = NULL) {
             call. = FALSE)
   }
 
-  fit <- stats::lm.fit(mm[fit_rows, , drop = FALSE], x[fit_rows])
+  fit <- if (is.null(w)) {
+    stats::lm.fit(mm[fit_rows, , drop = FALSE], x[fit_rows])
+  } else {
+    stats::lm.wfit(mm[fit_rows, , drop = FALSE], x[fit_rows], w[fit_rows])
+  }
   b <- fit$coefficients
   b[is.na(b)] <- 0
   as.vector(mm %*% b)
@@ -211,7 +219,7 @@ fe_predict_internal <- function(x, unit, time, fit_rows, covars = NULL) {
 #'
 #' @keywords internal
 fe_predict_fixest <- function(x, unit, time, fit_rows, covars = NULL,
-                              tol = med2s_tol_default()) {
+                              tol = med2s_tol_default(), w = NULL) {
   floor_tol <- 1e4 * .Machine$double.eps          # fixest's hard floor
   if (tol <= floor_tol) {
     warning("fixest requires fixef.tol > ", format(floor_tol, digits = 5),
@@ -234,9 +242,15 @@ fe_predict_fixest <- function(x, unit, time, fit_rows, covars = NULL,
   f <- stats::as.formula(paste0(".y ~ ", rhs, " | .u + .t"))
 
   # fixef.rm = "none": row selection is this package's job, done already.
-  fit <- fixest::feols(f, data = d[fit_rows, , drop = FALSE],
-                       fixef.rm = "none", fixef.tol = tol,
-                       warn = FALSE, notes = FALSE)
+  fit <- if (is.null(w)) {
+    fixest::feols(f, data = d[fit_rows, , drop = FALSE],
+                  fixef.rm = "none", fixef.tol = tol,
+                  warn = FALSE, notes = FALSE)
+  } else {
+    fixest::feols(f, data = d[fit_rows, , drop = FALSE], weights = w[fit_rows],
+                  fixef.rm = "none", fixef.tol = tol,
+                  warn = FALSE, notes = FALSE)
+  }
   as.vector(stats::predict(fit, newdata = d))
 }
 

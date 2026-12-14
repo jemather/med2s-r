@@ -10,7 +10,8 @@ fe_predict_fixest(
   time,
   fit_rows,
   covars = NULL,
-  tol = med2s_tol_default()
+  tol = med2s_tol_default(),
+  w = NULL
 )
 }
 \description{

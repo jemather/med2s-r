@@ -4,7 +4,7 @@
 \alias{diag_trend}
 \title{Unit-trend test: unit-specific trends in untreated first-stage residuals}
 \usage{
-diag_trend(uY, uM, tval, unit, cl, urows)
+diag_trend(uY, uM, tval, unit, cl, urows, w = NULL)
 }
 \description{
 Unit-trend test: unit-specific trends in untreated first-stage residuals

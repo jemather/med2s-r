@@ -36,6 +36,7 @@ med2s_draws <- function(ci, mediator = NULL) {
   attr(out, "level") <- 100 * ci$level
   attr(out, "mediator") <- if (is.null(mediator)) sp$mname else mediator
   attr(out, "adjust") <- sp$adjust
+  if (!is.null(sp$weights)) attr(out, "weights") <- sp$weights
   out
 }
 
@@ -54,6 +55,7 @@ med2s_save_draws <- function(ci, file, mediator = NULL) {
   d$meta_level <- attr(d, "level")
   d$meta_mediator <- attr(d, "mediator")
   d$meta_adjust <- attr(d, "adjust")
+  if (!is.null(attr(d, "weights"))) d$meta_weights <- attr(d, "weights")
   # 17 significant digits, so the file reloads to exactly the same doubles
   # (write.csv's default of 15 does not)
   for (nm in names(d)) {
@@ -69,7 +71,7 @@ load_draws <- function(draws) {
   if (inherits(draws, "med2s_ci")) draws <- med2s_draws(draws)
   if (is.character(draws)) {
     d <- utils::read.csv(draws, stringsAsFactors = FALSE)
-    for (k in c("level", "mediator", "adjust")) {
+    for (k in c("level", "mediator", "adjust", "weights")) {
       mk <- paste0("meta_", k)
       if (mk %in% names(d)) attr(d, k) <- d[[mk]][1]
     }
@@ -167,7 +169,8 @@ med2s_sens <- function(draws, share = seq(0, 1, by = 0.1), pi = 0, level = NULL,
 
   out <- list(table = SM, breakdown = NULL, breakdown_share = NA_real_,
               b_pe = bpe, a_pe = ape, nie_pe = ape * bpe, total_pe = tpe, dc_pe = dc,
-              dv_pe = dv, sshare_pe = sshare, level = lev, lowsignal = lowsig)
+              dv_pe = dv, sshare_pe = sshare, level = lev, lowsignal = lowsig,
+              weights = attr(d, "weights"))
   dobd <- !nobreakdown && (!lowsig || force)
   if (!nobreakdown && !dobd) {
     out$breakdown <- data.frame(pi = pi, share = NA_real_, nonmonotone = 0)
@@ -282,6 +285,7 @@ print.med2s_sens <- function(x, ...) {
   cat("med2s_sens: sensitivity to treatment-induced M-Y confounding\n")
   cat(sprintf("  point estimate: a %.4f  b_adj %.4f  NIE %.4f  total %.4f  signal %.3f\n",
               x$a_pe, x$b_pe, x$nie_pe, x$total_pe, x$sshare_pe))
+  if (!is.null(x$weights)) cat("  weights: ", x$weights, "\n", sep = "")
   if (x$lowsignal == 1) cat("  NOT IDENTIFIED: the low-signal flag fired at the point estimate.\n")
   print(x$table, digits = 4, row.names = FALSE)
   if (!is.null(x$breakdown)) {

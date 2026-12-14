@@ -35,7 +35,7 @@ med2s_ci <- function(data, ..., n_bootstraps = 1000L, level = 0.95,
 
   # cluster -> row map, on the complete-case sample med2s actually used
   need <- c(sp$yname, sp$mname, sp$treatment, sp$idname, sp$tname,
-            sp$covars, sp$covars_m, sp$x, cl)
+            sp$covars, sp$covars_m, sp$x, sp$weights, cl)
   d <- data[stats::complete.cases(data[, need, drop = FALSE]), , drop = FALSE]
   gkey <- as.integer(factor(d[[cl]]))
   G <- max(gkey)
@@ -69,7 +69,7 @@ med2s_ci <- function(data, ..., n_bootstraps = 1000L, level = 0.95,
       med2s(db, yname = sp$yname, mname = sp$mname, treatment = sp$treatment,
             idname = sp$idname, tname = sp$tname, cluster_var = cl,
             covars = sp$covars, covars_m = sp$covars_m, x = sp$x,
-            bpath = sp$bpath, adjust = sp$adjust,
+            weights = sp$weights, bpath = sp$bpath, adjust = sp$adjust,
             adjgap = sp$adjgap, adjk = sp$adjk,
             sigcrit = sp$sigcrit, minsignal = sp$minsignal,
             anticipation = sp$anticipation, version = sp$version,

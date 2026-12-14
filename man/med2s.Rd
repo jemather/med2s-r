@@ -15,6 +15,7 @@ med2s(
   covars = NULL,
   covars_m = covars,
   x = NULL,
+  weights = NULL,
   bpath = c("within"),
   adjust = c("placebo", "none"),
   adjgap = 1L,
@@ -47,6 +48,12 @@ defaults to `covars`. They enter the first stages only (Stata `covars()`).}
 \item{x}{optional character vector of covariates for the a-path and b-path
 regressions (Stata `x()`): partialled out of the within moments and
 controlled for in the a-path contrast.}
+
+\item{weights}{optional column name of nonnegative weights, constant
+within each unit (Stata 1.1.0 `[pweight]`/`[aweight]`, which give the
+same results). Every first stage is weighted least squares; Total, a,
+NIE and NDE become weighted averages over treated rows. Units with
+weight 0 are left out.}
 
 \item{bpath}{b-path specification. Only `"within"` (unit-demeaned, on
 treated rows) is implemented.}

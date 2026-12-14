@@ -52,6 +52,11 @@
 #' @param version `"dev"` (default) reports the deviation decomposition only;
 #'   `"levels"` or `"both"` also computes the levels b-path as an unadjusted
 #'   comparison.
+#' @param weights optional column name of nonnegative weights, constant
+#'   within each unit (Stata 1.1.0 `[pweight]`/`[aweight]`, which give the
+#'   same results). Every first stage is weighted least squares; Total, a,
+#'   NIE and NDE become weighted averages over treated rows. Units with
+#'   weight 0 are left out.
 #' @param keep_singletons see [med2s_sample()].
 #' @param engine first-stage solver: `"auto"` (default) uses `fixest` when
 #'   installed, else the reference engine. See [med2s_engine()].
@@ -63,6 +68,7 @@
 med2s <- function(data, yname, mname, treatment, idname, tname,
                   cluster_var = idname,
                   covars = NULL, covars_m = covars, x = NULL,
+                  weights = NULL,
                   bpath = c("within"),
                   adjust = c("placebo", "none"),
                   adjgap = 1L, adjk = 3L,
@@ -87,7 +93,7 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
   anticipation <- as.integer(anticipation)
   if (anticipation < 0L) stop("anticipation must be >= 0")
 
-  need <- c(yname, mname, treatment, idname, tname, covars, covars_m, x)
+  need <- c(yname, mname, treatment, idname, tname, covars, covars_m, x, weights)
   miss <- setdiff(need, names(data))
   if (length(miss)) stop("column(s) not found: ", paste(miss, collapse = ", "))
 
@@ -95,6 +101,14 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
   cc <- stats::complete.cases(data[, need, drop = FALSE])
   d <- data[cc, , drop = FALSE]
   if (!nrow(d)) stop("no complete cases")
+
+  # ---- weights (Stata 1.1.0): nonnegative, constant within unit ----
+  w <- NULL
+  if (!is.null(weights)) {
+    cw <- check_weights(d, weights, idname)
+    d <- cw$d
+    w <- cw$w
+  }
 
   y <- as.numeric(d[[yname]])
   m <- as.numeric(d[[mname]])
@@ -118,6 +132,7 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
     if (all(drop_a)) stop("anticipation() removed every row")
     d <- d[!drop_a, , drop = FALSE]
     y <- y[!drop_a]; m <- m[!drop_a]; tr <- tr[!drop_a]
+    if (!is.null(w)) w <- w[!drop_a]
     tval <- tval[!drop_a]
     unit <- as.integer(factor(unit[!drop_a]))
     time <- as.integer(factor(time[!drop_a]))
@@ -134,16 +149,16 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
   # ---- main pass: fit on untreated rows (SPEC 3.2) ----
   smp <- med2s_sample(unit, time, in_fit = !tr, keep_singletons = keep_singletons)
   fsY <- med2s_firststage(y, unit, time, !tr, covars = cvY, engine = engine,
-                          tol = tol, sample = smp)
+                          tol = tol, sample = smp, w = w)
   fsM <- med2s_firststage(m, unit, time, !tr, covars = cvM, engine = engine,
-                          tol = tol, sample = smp)
+                          tol = tol, sample = smp, w = w)
   uY <- fsY$u
   uM <- fsM$u
 
   est <- !is.na(uY) & !is.na(uM)
   if (!any(est & tr)) stop("no identified treated rows")
 
-  core <- med2s_core(uY, uM, m, tr, unit, est, xs, version = version)
+  core <- med2s_core(uY, uM, m, tr, unit, est, xs, version = version, w = w)
 
   # ---- placebo-moment adjustment (SPEC 3.6) ----
   pl <- NULL
@@ -155,7 +170,7 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
                         clvar = if (cluster_var %in% names(d))
                           d[[cluster_var]] else unit,
                         keep_singletons = keep_singletons, engine = engine,
-                        tol = tol, uY = uY, uM = uM)
+                        tol = tol, uY = uY, uM = uM, w = w)
     b <- pl$b_adj
   } else {
     b <- core$b_dev_unadj
@@ -211,10 +226,33 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
                 engine = engine, tol = tol, yname = yname, mname = mname,
                 treatment = treatment, idname = idname, tname = tname,
                 cluster_var = cluster_var, covars = covars, covars_m = covars_m,
-                x = x)
+                x = x, weights = weights)
   )
   class(out) <- "med2s"
   out
+}
+
+
+#' Weight rules shared by med2s and med2s_diag (Stata `_med2s_wcheck`)
+#'
+#' Negative weights are an error; weights must be constant within each unit;
+#' rows with weight 0 leave the sample.
+#' @return list with the kept rows `d` and their weights `w`.
+#' @keywords internal
+check_weights <- function(d, weights, idname) {
+  w <- as.numeric(d[[weights]])
+  if (any(w < 0)) stop("weights must be nonnegative")
+  rng <- tapply(w, as.character(d[[idname]]), function(v) max(v) - min(v))
+  nvary <- sum(as.character(d[[idname]]) %in% names(rng)[rng != 0])
+  if (nvary > 0) {
+    stop("weights must be constant within each unit (", idname, "): ", nvary,
+         " row(s) belong to units whose weight varies. Use a fixed weight ",
+         "per unit, such as its pre-period or base-year value.")
+  }
+  d <- d[w > 0, , drop = FALSE]
+  w <- w[w > 0]
+  if (!nrow(d)) stop("no observations with positive weight")
+  list(d = d, w = w)
 }
 
 
@@ -223,35 +261,42 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
 #' The R counterpart of Stata's `_med2s_core`, restricted to `bpath("within")`.
 #' @keywords internal
 med2s_core <- function(uY, uM, mlev, tr, unit, est, covars = NULL,
-                       version = "dev") {
+                       version = "dev", w = NULL) {
   # `covars` here are the second-stage controls (Stata x()), not the
   # first-stage covariates
   t1 <- est & tr
   t0 <- est & !tr
-
-  total <- mean(uY[t1])
-
-  if (is.null(covars)) {
-    a <- mean(uM[t1]) - mean(uM[t0])
-    a_raw <- mean(mlev[t1]) - mean(mlev[t0])
-  } else {
-    cv <- as.data.frame(covars)[est, , drop = FALSE]
-    a     <- stats::coef(stats::lm(uM[est]   ~ tr[est] + ., data = cv))[2]
-    a_raw <- stats::coef(stats::lm(mlev[est] ~ tr[est] + ., data = cv))[2]
+  wmean <- function(v, rows) {
+    if (is.null(w)) mean(v[rows]) else sum(w[rows] * v[rows]) / sum(w[rows])
   }
 
-  wm <- within_moments(uY, uM, unit, t1, covars)
+  total <- wmean(uY, t1)
+
+  if (is.null(covars)) {
+    a <- wmean(uM, t1) - wmean(uM, t0)
+    a_raw <- wmean(mlev, t1) - wmean(mlev, t0)
+  } else {
+    cv <- as.data.frame(covars)[est, , drop = FALSE]
+    we <- if (is.null(w)) NULL else w[est]
+    a     <- stats::coef(stats::lm(uM[est]   ~ tr[est] + ., data = cv, weights = we))[2]
+    a_raw <- stats::coef(stats::lm(mlev[est] ~ tr[est] + ., data = cv, weights = we))[2]
+  }
+
+  wm <- within_moments(uY, uM, unit, t1, covars, w = w)
 
   # levels b-path (comparison only): OLS of uY on M in levels, treated rows.
   # Stata's version() defaults to dev and skips this.
   b_lev <- if (version == "dev") NA_real_ else tryCatch({
-    if (is.null(covars)) {
+    if (is.null(covars) && is.null(w)) {
       yy <- uY[t1]; mm <- mlev[t1]
       sxx <- sum((mm - mean(mm))^2)
       if (sxx > 0) sum((yy - mean(yy)) * (mm - mean(mm))) / sxx else NA_real_
+    } else if (is.null(covars)) {
+      unname(stats::coef(stats::lm(uY[t1] ~ mlev[t1], weights = w[t1]))[2])
     } else {
       cv <- as.data.frame(covars)[t1, , drop = FALSE]
-      unname(stats::coef(stats::lm(uY[t1] ~ mlev[t1] + ., data = cv))[2])
+      wt1 <- if (is.null(w)) NULL else w[t1]
+      unname(stats::coef(stats::lm(uY[t1] ~ mlev[t1] + ., data = cv, weights = wt1))[2])
     }
   }, error = function(e) NA_real_)
 
@@ -274,7 +319,7 @@ med2s_core <- function(uY, uM, mlev, tr, unit, est, covars = NULL,
 med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
                           adjgap, adjk, minsignal, keep_singletons, engine,
                           anticipation = 0L, sigcrit = 1.645, clvar = unit,
-                          tol = med2s_tol_default(), uY, uM) {
+                          tol = med2s_tol_default(), uY, uM, w = NULL) {
   rows <- rep(TRUE, length(y))
   # The gap counts from the END of the anticipation window, so pseudo-treated
   # rows never overlap the rows anticipation() removed (Stata: gap+p).
@@ -292,6 +337,10 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
   u_s <- as.integer(factor(unit[sub]))
   t_s <- as.integer(factor(time[sub]))
   dp_s <- dp[sub]
+  w_s <- if (is.null(w)) NULL else w[sub]
+  wmean <- function(v, ww, rows) {
+    if (is.null(ww)) mean(v[rows]) else sum(ww[rows] * v[rows]) / sum(ww[rows])
+  }
 
   cvY_s <- if (is.null(cvY)) NULL else cvY[sub, , drop = FALSE]
   cvM_s <- if (is.null(cvM)) NULL else cvM[sub, , drop = FALSE]
@@ -300,9 +349,9 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
   smp_p <- med2s_sample(u_s, t_s, in_fit = !dp_s,
                         keep_singletons = keep_singletons)
   fsYp <- med2s_firststage(y[sub], u_s, t_s, !dp_s, covars = cvY_s,
-                           engine = engine, tol = tol, sample = smp_p)
+                           engine = engine, tol = tol, sample = smp_p, w = w_s)
   fsMp <- med2s_firststage(m[sub], u_s, t_s, !dp_s, covars = cvM_s,
-                           engine = engine, tol = tol, sample = smp_p)
+                           engine = engine, tol = tol, sample = smp_p, w = w_s)
 
   estp_s <- !is.na(fsYp$u) & !is.na(fsMp$u)
   plrows_s <- estp_s & dp_s
@@ -312,8 +361,8 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
   rd <- list(pl_total = NA_real_, pl_a = NA_real_, pl_adopt_idx = NA_real_,
              real_adopt_idx = NA_real_, pl_npre = NA_real_, real_npre = NA_real_)
   if (any(plrows_s)) {
-    rd$pl_total <- mean(fsYp$u[plrows_s])
-    rd$pl_a <- mean(fsMp$u[plrows_s]) - mean(fsMp$u[estp_s & !dp_s])
+    rd$pl_total <- wmean(fsYp$u, w_s, plrows_s)
+    rd$pl_a <- wmean(fsMp$u, w_s, plrows_s) - wmean(fsMp$u, w_s, estp_s & !dp_s)
     tix <- as.integer(factor(time))
     aix <- rep(NA_real_, max(unit))
     ag <- tapply(tix[tr], unit[tr], min)
@@ -323,16 +372,16 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
     estp_full <- rep(FALSE, length(y)); estp_full[sub] <- estp_s & !dp_s
     npreP <- tabulate(unit[estp_full], nbins = max(unit))[unit]
     plrows_full <- rep(FALSE, length(y)); plrows_full[sub] <- plrows_s
-    rd$real_adopt_idx <- mean(aix_r[est & tr])
-    rd$pl_adopt_idx   <- mean(aix_r[plrows_full])
-    rd$real_npre      <- mean(npreR[est & tr])
-    rd$pl_npre        <- mean(npreP[plrows_full])
+    rd$real_adopt_idx <- wmean(aix_r, w, est & tr)
+    rd$pl_adopt_idx   <- wmean(aix_r, w, plrows_full)
+    rd$real_npre      <- wmean(npreR, w, est & tr)
+    rd$pl_npre        <- wmean(npreP, w, plrows_full)
   }
 
   # treated moments: MAIN pass residuals on identified treated rows
-  m1 <- within_moments(uY, uM, unit, est & tr, xs)
+  m1 <- within_moments(uY, uM, unit, est & tr, xs, w = w)
   # placebo moments: PLACEBO pass residuals on identified pseudo-treat rows
-  m0 <- within_moments(fsYp$u, fsMp$u, u_s, plrows_s, xs_s)
+  m0 <- within_moments(fsYp$u, fsMp$u, u_s, plrows_s, xs_s, w = w_s)
 
   # cluster-robust SE of the placebo slope (Stata: reg ry rm, nocons
   # vce(cluster); with k = 1 the small-sample factor is G/(G-1))
@@ -340,9 +389,11 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
   if (!is.na(m0$slope)) {
     rr <- m0$rows
     e  <- m0$ry[rr] - m0$slope * m0$rm[rr]
-    sg <- rowsum(m0$rm[rr] * e, as.character(clvar[sub][rr]), reorder = FALSE)
+    # aweights: scores w e x and sum(w x^2); the normalisation cancels
+    wr <- if (is.null(w_s)) rep.int(1, sum(rr)) else w_s[rr]
+    sg <- rowsum(wr * m0$rm[rr] * e, as.character(clvar[sub][rr]), reorder = FALSE)
     G0 <- nrow(sg)
-    sxx <- sum(m0$rm[rr]^2)
+    sxx <- sum(wr * m0$rm[rr]^2)
     if (G0 > 1) b_pl_se <- sqrt(G0 / (G0 - 1) * sum(sg^2)) / sxx
   }
 
@@ -366,7 +417,7 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
   if (!is.na(m1$var) && !is.na(m0$var)) {
     sg <- med2s_sigse(r1 = m1$rm, r0 = r0_full,
                       rows1 = m1$rows, rows0 = rows0_full,
-                      df1 = m1$df, df0 = m0$df, clvar = clvar)
+                      df1 = m1$df, df0 = m0$df, clvar = clvar, w = w)
   }
   sig_t <- if (!is.na(sg$se) && sg$se > 0) sg$d / sg$se else NA_real_
   sig_F <- if (!is.na(sig_t)) sig_t^2 else NA_real_
@@ -409,6 +460,9 @@ print.med2s <- function(x, ...) {
       "  engine: ", x$spec$engine, "\n", sep = "")
   cat("  rows: ", x$n, " (", x$n_fit, " in first-stage fit, ",
       x$ntreat, " identified treated)\n", sep = "")
+  if (!is.null(x$spec$weights)) {
+    cat("  weights: ", x$spec$weights, " (constant within unit)\n", sep = "")
+  }
   if (x$n_dropped_incomplete > 0) {
     cat("  dropped for incompleteness: ", x$n_dropped_incomplete, "\n", sep = "")
   }

@@ -38,12 +38,19 @@ Cluster at the level where treatment is assigned. The example is simulated
 with known effects (a = 1, b = 0.8, NIE = 0.8, NDE = 0.5, Total = 1.3); the
 same file ships with the Stata and Python packages.
 
+Weights (1.1.0): `weights = "pop"` names a column of nonnegative weights,
+constant within each unit (Stata's `[pweight]`/`[aweight]`). Total, a, NIE and
+NDE are then weighted averages over treated rows; `med2s_ci` passes the weights
+to every replicate. `med2s_diag` takes the same argument.
+
 ## Agreement with Stata
 
 `tests/testthat` compares every value `med2s`, `med2s_diag`, `med2s_sens` and
 `med2s_report` return with Stata med2s 1.0.0 on five reference panels and on
 Stata's own bootstrap draws (relative tolerance 1e-8, 1e-10 for the
-sensitivity grids). On the bundled example R matches Stata to 2e-11.
+sensitivity grids). On the bundled example R matches Stata to 2e-11. With
+weights, against Stata 1.1.0 on the same panels and on a replay of Stata's
+weighted bootstrap resamples, the largest difference is 4e-11.
 
 ## Documentation and citation
 

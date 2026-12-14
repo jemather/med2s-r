@@ -14,7 +14,8 @@ med2s_firststage(
   engine = c("auto", "internal", "fixest"),
   tol = med2s_tol_default(),
   warn_orth = TRUE,
-  sample = NULL
+  sample = NULL,
+  w = NULL
 )
 }
 \arguments{
@@ -49,6 +50,10 @@ every absorbed factor, so a large value means the solver stopped early.}
 
 \item{sample}{optionally a precomputed [med2s_sample()] result, to avoid
 recomputing it for the outcome and the mediator separately.}
+
+\item{w}{optional positive weights (length n): the fit is weighted least
+squares (Stata 1.1.0 `[pweight]`/`[aweight]`), and the orthogonality
+read-out uses weighted within-level means.}
 }
 \value{
 list of class `med2s_firststage`:

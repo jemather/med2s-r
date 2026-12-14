@@ -4,7 +4,7 @@
 \alias{fe_predict_internal}
 \title{Fitted values from a dummy-variable fixed-effect fit (reference engine)}
 \usage{
-fe_predict_internal(x, unit, time, fit_rows, covars = NULL)
+fe_predict_internal(x, unit, time, fit_rows, covars = NULL, w = NULL)
 }
 \description{
 Fits on `fit_rows` and predicts onto every row. The design carries the
