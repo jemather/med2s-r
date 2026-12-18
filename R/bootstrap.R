@@ -22,8 +22,22 @@
 #'   `med2s_boot_indices()`). When supplied, `n_bootstraps` and `seed` are
 #'   ignored.
 #' @param return_draws keep the per-replication estimates.
-#' @param progress print a dot every 25 replications.
-#' @return an object of class `med2s_ci`.
+#' @param progress print a dot every 10 replications, or `x` when `med2s`
+#'   failed in any replication of that batch.
+#' @return an object of class `med2s_ci`: `point` (the [med2s()] fit),
+#'   `summary` (estimate, bootstrap SE, percentile interval and the number of
+#'   replications with that statistic, `nvalid`, per statistic), `draws` (one
+#'   row per replication, with its `lowsignal` flag under `adjust =
+#'   "placebo"` and `rc`: 0 = the replication ran, 1 = `med2s` raised an
+#'   error in it, and all its statistics are missing), the bootstrap
+#'   distribution of the signal d = v1 - v0 (`d_bse`, `d_lo`, `d_hi`, `d_nv`
+#'   and the one-sided bound `d_lo1s`, with `boot_lowsignal` when it is
+#'   <= 0), `B`, `nvalid` (replications with a Total), `nfail` (replications
+#'   with `rc` != 0), `nundef` (replications that ran but whose resampled
+#'   d <= 0, so b, NIE and NDE are undefined; 0 under `adjust = "none"`) and
+#'   `fail_messages` (the failed replications' error messages, with counts).
+#'   An undefined replication is not a failure. The b, NIE and NDE
+#'   percentiles use only the replications in which b is defined.
 #' @export
 med2s_ci <- function(data, ..., n_bootstraps = 1000L, level = 0.95,
                      seed = NULL, indices = NULL, return_draws = TRUE,
@@ -52,8 +66,22 @@ med2s_ci <- function(data, ..., n_bootstraps = 1000L, level = 0.95,
                   "nie", "nde", "nie_unadj", "lev_nie", "lev_nde",
                   "sshare", "mom_c1", "mom_v1", "mom_c0", "mom_v0",
                   "sig_d", "sig_t")
-  draws <- matrix(NA_real_, nrow = B, ncol = length(stats_kept),
-                  dimnames = list(NULL, stats_kept))
+  placebo <- sp$adjust == "placebo"
+  # rc: 0 = the replication ran (b may still be undefined, if the resampled
+  # d = v1 - v0 <= 0); 1 = med2s raised an error in it (Stata stores the
+  # return code). lowsignal is the replication's own flag (placebo only).
+  extra <- c(if (placebo) "lowsignal", "rc")
+  draws <- matrix(NA_real_, nrow = B, ncol = length(stats_kept) + length(extra),
+                  dimnames = list(NULL, c(stats_kept, extra)))
+  fail_msg <- rep(NA_character_, B)
+
+  dots <- 10L
+  if (progress) {
+    cat("\nBootstrap replications (", B, "; one dot per ", dots,
+        ", x = a failed rep)\n", sep = "")
+  }
+  bad <- FALSE
+  nmark <- 0L
 
   for (b in seq_len(B)) {
     idx <- indices[[b]]
@@ -75,46 +103,74 @@ med2s_ci <- function(data, ..., n_bootstraps = 1000L, level = 0.95,
             anticipation = sp$anticipation, version = sp$version,
             keep_singletons = sp$keep_singletons, engine = sp$engine,
             tol = sp$tol, warn_grid = FALSE),
-      error = function(e) NULL)
+      error = function(e) e)
 
-    if (!is.null(fit)) {
+    if (inherits(fit, "error")) {
+      draws[b, "rc"] <- 1
+      fail_msg[b] <- conditionMessage(fit)
+      bad <- TRUE
+    } else {
+      draws[b, "rc"] <- 0
       for (s in stats_kept) {
         v <- fit[[s]]
         if (length(v) == 1L && is.numeric(v)) draws[b, s] <- v
       }
+      if (placebo) draws[b, "lowsignal"] <- as.numeric(isTRUE(fit$lowsignal))
     }
-    if (progress && b %% 25L == 0L) cat(".")
+    if (progress && (b %% dots == 0L || b == B)) {
+      cat(if (bad) "x" else ".")
+      bad <- FALSE
+      nmark <- nmark + 1L
+      if (nmark %% 50L == 0L && b < B) cat(formatC(b, width = 7L), "\n", sep = "")
+    }
   }
   if (progress) cat("\n")
 
-  alpha <- (1 - level) / 2
+  # Percentiles in percent, as Stata's _pctile takes them: (1 - level)/2 as a
+  # proportion is 0.025000000000000022, which makes B*alpha land just above
+  # an integer and picks one draw where _pctile averages two (fixed 1.1.1).
+  plo <- (100 - round(100 * level, 8)) / 2
+  phi <- 100 - plo
   summ <- t(vapply(stats_kept, function(s) {
     v <- draws[, s]
     v <- v[is.finite(v)]
     if (!length(v)) return(c(est = NA_real_, se = NA_real_, lo = NA_real_,
                              hi = NA_real_, nvalid = 0))
     c(est = as.numeric(pe[[s]]), se = stats::sd(v),
-      lo = unname(stats::quantile(v, alpha, type = 2)),
-      hi = unname(stats::quantile(v, 1 - alpha, type = 2)),
+      lo = stata_pctile(v, plo),
+      hi = stata_pctile(v, phi),
       nvalid = length(v))
   }, numeric(5)))
 
-  # One-sided bootstrap bound on d: the authoritative signal check when
-  # clusters are few, where the analytic SE is known to run low (M7: ~10.5%
-  # low at ~34 clusters).
+  # The bootstrap distribution of d = v1 - v0. Its one-sided bound is the
+  # authoritative signal check when clusters are few, where the analytic SE
+  # is known to run low (M7: ~10.5% low at ~34 clusters).
   dv <- draws[, "sig_d"]; dv <- dv[is.finite(dv)]
   crit <- if (is.na(pe$spec$sigcrit)) 1.645 else pe$spec$sigcrit
-  d_lo1s <- if (length(dv)) unname(stats::quantile(dv, stats::pnorm(-crit), type = 2))
+  d_lo1s <- if (length(dv)) stata_pctile(dv, 100 * stats::pnorm(-crit))
             else NA_real_
   boot_lowsignal <- if (is.na(d_lo1s)) NA else (d_lo1s <= 0)
   se_ratio <- if (length(dv) > 1 && !is.na(pe$sig_se) && pe$sig_se > 0)
     pe$sig_se / stats::sd(dv) else NA_real_
+  d_nv <- length(dv)
+  d_bse <- if (d_nv > 1) stats::sd(dv) else NA_real_
+  d_lo <- if (d_nv > 1) stata_pctile(dv, plo) else NA_real_
+  d_hi <- if (d_nv > 1) stata_pctile(dv, phi) else NA_real_
+
+  rc <- draws[, "rc"]
+  nfail <- sum(rc != 0)
+  nundef <- if (placebo) sum(rc == 0 & !is.finite(draws[, "b_dev"])) else 0L
+  fails <- table(fail_msg[rc != 0])
+  fails <- sort(fails, decreasing = TRUE)
 
   out <- list(point = pe, summary = as.data.frame(summ),
               draws = if (return_draws) draws else NULL,
               d_lo1s = d_lo1s, boot_lowsignal = boot_lowsignal,
-              se_ratio = se_ratio,
-              B = B, level = level, nvalid = sum(is.finite(draws[, "nie"])))
+              se_ratio = se_ratio, d_bse = d_bse, d_lo = d_lo, d_hi = d_hi,
+              d_nv = d_nv, n_clusters = G,
+              B = B, level = level, nvalid = sum(is.finite(draws[, "total"])),
+              nfail = nfail, nundef = nundef,
+              fail_messages = stats::setNames(as.integer(fails), names(fails)))
   class(out) <- "med2s_ci"
   out
 }
@@ -148,26 +204,76 @@ med2s_boot_indices <- function(n_clusters, B = 1000L, seed = 1L, file = NULL) {
 
 #' @export
 print.med2s_ci <- function(x, ...) {
-  print(x$point)
-  cat("\nCluster bootstrap: ", x$B, " reps, ", x$nvalid, " valid",
-      "   ", format(100 * x$level), "% percentile CIs\n\n", sep = "")
-  s <- x$summary[c("total", "a", "b_dev", "nie", "nde"), ]
-  out <- data.frame(
-    estimate = formatC(s$est, format = "f", digits = 4),
-    se       = formatC(s$se,  format = "f", digits = 4),
-    ci_lo    = formatC(s$lo,  format = "f", digits = 4),
-    ci_hi    = formatC(s$hi,  format = "f", digits = 4),
-    row.names = c("Total", "a-path", "b-path", "NIE", "NDE")
-  )
-  print(out)
-  cat("\n  signal d: bootstrap one-sided lower bound ",
-      formatC(x$d_lo1s, format = "f", digits = 4),
-      if (isTRUE(x$boot_lowsignal)) "  <= 0: LOW SIGNAL" else "  > 0: identified",
-      "\n", sep = "")
-  if (!is.na(x$se_ratio)) {
-    cat("  analytic/bootstrap se(d) ratio ",
-        formatC(x$se_ratio, format = "f", digits = 3),
-        "   (< 1 means the analytic flag is liberal)\n", sep = "")
+  pe <- x$point
+  sp <- pe$spec
+  placebo <- sp$adjust == "placebo"
+  S <- x$summary
+  say()
+  say(hdr_line("Mediation, cluster bootstrap", "Number of obs", fmt_n(pe$N)))
+  say(hdr_line(paste0("Outcome:   ", sp$yname), "Clusters", fmt_n(x$n_clusters)))
+  say(hdr_line(paste0("Mediator:  ", sp$mname), "Replications", fmt_n(x$B)))
+  if (!is.null(sp$weights)) {
+    say(hdr_line(paste0("Treatment: ", sp$treatment), "Weights", sp$weights))
+  } else {
+    say("Treatment: ", sp$treatment)
+  }
+  say(hl_top())
+  cih <- paste0("[", format(100 * x$level), "% percentile CI]")
+  say(at_cols(list(14L, "|"), list(18L, "Estimate"), list(30L, "Boot SE"),
+              list(37L + (22L - nchar(cih)) %/% 2L, cih), list(60L, "Valid reps")))
+  say(hl_mid())
+  row <- function(lab, s) {
+    say(trow(lab, list(pe[[s]], S[s, "se"], S[s, "lo"], S[s, "hi"]),
+             n = S[s, "nvalid"]))
+  }
+  row("Total", "total"); row("NIE", "nie"); row("NDE", "nde")
+  row("a-path", "a"); row("b-path", "b_dev")
+  if (sp$version %in% c("levels", "both")) {
+    say(hl_mid())
+    row("b levels", "b_lev"); row("NIE levels", "lev_nie"); row("NDE levels", "lev_nde")
+  }
+  if (placebo) {
+    say(hl_mid())
+    say(trow("signal d", list(pe$sig_d, x$d_bse, x$d_lo, x$d_hi), n = x$d_nv))
+  }
+  say(hl_top())
+  if (placebo) {
+    sigc <- sp$sigcrit
+    if (!is.na(sigc)) {
+      note("Placebo-adjusted b (gap ", sp$adjgap, ", k ", sp$adjk, "). t_d = ",
+          txt_f(pe$sig_t), "; ", formatC(100 * stats::pnorm(-sigc), format = "f", digits = 0),
+          "% bootstrap bound for d = ",
+          if (is.na(x$d_lo1s)) "." else formatC(x$d_lo1s, format = "g", digits = 3), ".")
+    } else {
+      say("Placebo-adjusted b (gap ", sp$adjgap, ", k ", sp$adjk, "). t_d = ",
+          txt_f(pe$sig_t), ".")
+    }
+    if (isTRUE(pe$lowsignal)) {
+      say("b-path not identified at the point estimate (t_d < ",
+          if (is.na(sigc)) "." else format(sigc), " or d <= 0).")
+    } else if (isTRUE(x$boot_lowsignal) && !is.na(pe$sig_G) && pe$sig_G < 100) {
+      note("Bootstrap bound for d <= 0 with < 100 clusters: b-path not identified.")
+    }
+    if (x$nundef > 0) {
+      say("b, NIE, NDE undefined (d <= 0) in ", x$nundef, " of ", x$B,
+          " reps; CIs use the other ", x$B - x$nundef - x$nfail, ".")
+    }
+  } else {
+    say("adjust = \"none\": b-path biased toward the mediator's ordinary variation.")
+  }
+  if (x$nfail > 0) {
+    head <- paste0(x$nfail, " rep(s) failed and were dropped:")
+    fm <- x$fail_messages
+    one <- paste0(head, paste0(" ", names(fm), " x", fm, collapse = ";"), ".")
+    if (nchar(one) <= 78L) {
+      say(one)
+    } else {
+      say(head)
+      for (i in seq_along(fm)) {
+        cnt <- paste0(" x", fm[[i]])
+        say("  ", trunc_line(names(fm)[i], 76L - nchar(cnt)), cnt)
+      }
+    }
   }
   invisible(x)
 }

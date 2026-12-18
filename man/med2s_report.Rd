@@ -27,7 +27,13 @@ med2s_report(
 \item{force}{report flagged mediators too.}
 }
 \value{
-a data frame.
+a data frame of class `med2s_report` (one row per mediator:
+  `total`, `total_lo`, `total_hi`, `nie`, ..., `sshare`, `breakdown`,
+  `identified`, `t_d`), with attributes `level`, `pi`, `weights` (the
+  weights column each run used, `""` when unweighted), `labels` and
+  `force`. Printing shows estimates with their intervals on the row below;
+  weighted runs are starred. The signal share is not printed but stays in
+  the table and the export, which also gains a `weights` column.
 }
 \description{
 The R counterpart of Stata's `med2s_report`: total, NIE and NDE with

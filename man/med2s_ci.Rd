@@ -31,10 +31,24 @@ ignored.}
 
 \item{return_draws}{keep the per-replication estimates.}
 
-\item{progress}{print a dot every 25 replications.}
+\item{progress}{print a dot every 10 replications, or `x` when `med2s`
+failed in any replication of that batch.}
 }
 \value{
-an object of class `med2s_ci`.
+an object of class `med2s_ci`: `point` (the [med2s()] fit),
+  `summary` (estimate, bootstrap SE, percentile interval and the number of
+  replications with that statistic, `nvalid`, per statistic), `draws` (one
+  row per replication, with its `lowsignal` flag under `adjust =
+  "placebo"` and `rc`: 0 = the replication ran, 1 = `med2s` raised an
+  error in it, and all its statistics are missing), the bootstrap
+  distribution of the signal d = v1 - v0 (`d_bse`, `d_lo`, `d_hi`, `d_nv`
+  and the one-sided bound `d_lo1s`, with `boot_lowsignal` when it is
+  <= 0), `B`, `nvalid` (replications with a Total), `nfail` (replications
+  with `rc` != 0), `nundef` (replications that ran but whose resampled
+  d <= 0, so b, NIE and NDE are undefined; 0 under `adjust = "none"`) and
+  `fail_messages` (the failed replications' error messages, with counts).
+  An undefined replication is not a failure. The b, NIE and NDE
+  percentiles use only the replications in which b is defined.
 }
 \description{
 Resamples clusters with replacement and re-runs the entire pipeline -- both

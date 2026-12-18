@@ -17,8 +17,12 @@ a data frame, with attributes `level` (in percent), `mediator`
 }
 \description{
 One row per replicate with the columns of Stata's `med2s_ci, saving()`
-file (`total`, `a`, `dev_nie`, `dev_nde`, `mom_c1`, ...), a `rep` counter,
-and constant `pe_*` columns holding the point estimates. The same layout is
+file (`total`, `a`, `dev_nie`, `dev_nde`, `mom_c1`, ..., the replicate's
+own `lowsignal` flag under `adjust = "placebo"`), `rc` (0 = the replicate
+ran, 1 = `med2s` raised an error in it; its statistics are then all
+missing), a `rep` counter, and constant `pe_*` columns holding the point
+estimates. A replicate with `rc = 0` can still have `b_dev`, `dev_nie` and
+`dev_nde` missing: its resampled d = v1 - v0 was <= 0. The same layout is
 read and written by the Python package, so draws can be passed between the
 three implementations.
 }

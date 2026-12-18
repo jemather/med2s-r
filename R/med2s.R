@@ -217,6 +217,9 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
     n = nrow(d), n_dropped_incomplete = sum(!cc), antic_n = n_antic,
     orth = max(fsY$orth, fsM$orth, na.rm = TRUE),
     n_fit = fsY$n_fit, ntreat = sum(est & tr),
+    N = sum(est),
+    n_clusters = if (cluster_var %in% names(d))
+      length(unique(d[[cluster_var]][est])) else NA_integer_,
     sample = smp, est = est,
     call = match.call(),
     spec = list(bpath = bpath, adjust = adjust, adjgap = adjgap, adjk = adjk,
@@ -453,55 +456,67 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
 
 #' @export
 print.med2s <- function(x, ...) {
-  cat("med2s: mediation in staggered-adoption DiD\n")
-  cat("  spec: bpath(", x$spec$bpath, ") adjust(", x$spec$adjust, ")",
-      if (x$spec$adjust == "placebo")
-        paste0(" gap=", x$spec$adjgap, " k=", x$spec$adjk) else "",
-      "  engine: ", x$spec$engine, "\n", sep = "")
-  cat("  rows: ", x$n, " (", x$n_fit, " in first-stage fit, ",
-      x$ntreat, " identified treated)\n", sep = "")
-  if (!is.null(x$spec$weights)) {
-    cat("  weights: ", x$spec$weights, " (constant within unit)\n", sep = "")
+  sp <- x$spec
+  placebo <- sp$adjust == "placebo"
+  say()
+  say(hdr_line("Mediation, two-stage DiD", "Number of obs", fmt_n(x$N)))
+  say(hdr_line(paste0("Outcome:   ", sp$yname), "Treated rows", fmt_n(x$ntreat)))
+  if (!is.na(x$n_clusters)) {
+    say(hdr_line(paste0("Mediator:  ", sp$mname), "Clusters", fmt_n(x$n_clusters)))
+  } else {
+    say("Mediator:  ", sp$mname)
   }
-  if (x$n_dropped_incomplete > 0) {
-    cat("  dropped for incompleteness: ", x$n_dropped_incomplete, "\n", sep = "")
+  if (!is.null(sp$weights)) {
+    say(hdr_line(paste0("Treatment: ", sp$treatment), "Weights", sp$weights))
+  } else {
+    say("Treatment: ", sp$treatment)
   }
-  cat("\n")
-  f <- function(v) formatC(v, format = "f", digits = 4, width = 10)
-  cat("  Total effect   ", f(x$total), "\n", sep = "")
-  cat("  a-path         ", f(x$a),     "\n", sep = "")
-  cat("  b-path         ", f(x$b_dev),
-      if (x$spec$adjust == "placebo")
-        paste0("   (unadjusted ", formatC(x$b_dev_unadj, format = "f", digits = 4), ")")
-      else "", "\n", sep = "")
-  cat("  NIE            ", f(x$nie), "\n", sep = "")
-  cat("  NDE            ", f(x$nde), "\n", sep = "")
-  if (x$spec$adjust == "placebo") {
-    cat("\n  placebo rows   ", format(x$pl_n, width = 10), "\n", sep = "")
-    cat("  signal share   ", f(x$sshare), "   (descriptive: low = fragile,",
-        " not unidentified)\n", sep = "")
-    cat("  signal test    d ", formatC(x$sig_d, format = "f", digits = 4),
-        "  se ", formatC(x$sig_se, format = "f", digits = 4),
-        "  t_d ", formatC(x$sig_t, format = "f", digits = 2),
-        "  (", x$sig_G, " clusters)\n", sep = "")
-    if (isTRUE(x$lowsignal)) {
-      cat("\n  LOW SIGNAL (", x$lowsignal_why, "): the treatment-induced\n",
-          "  mediator variance is not distinguishable from zero, so the\n",
-          "  adjusted b-path may not be identified. This is a label, not a\n",
-          "  gate -- report the med2s_ci percentile interval unconditionally.\n",
-          sep = "")
+  say(hl_top())
+  say(at_cols(list(14L, "|"), list(15L, formatC("Estimate", width = 11L))))
+  say(hl_mid())
+  say(trow("Total", list(x$total)))
+  say(trow("NIE", list(x$nie)))
+  say(trow("NDE", list(x$nde)))
+  say(trow("a-path", list(x$a)))
+  say(trow("b-path", list(x$b_dev)))
+  if (sp$version %in% c("levels", "both")) {
+    say(hl_mid())
+    say(trow("NIE levels", list(x$lev_nie)))
+    say(trow("NDE levels", list(x$lev_nde)))
+    say(trow("b levels", list(x$b_lev)))
+  }
+  say(hl_top())
+  if (placebo) {
+    say("Placebo-adjusted b (gap ", sp$adjgap, ", k ", sp$adjk, "). t_d = ",
+        txt_f(x$sig_t), ". Inference: med2s_ci.")
+    sigc <- sp$sigcrit
+    lo_t <- !is.na(sigc) && (is.na(x$sig_t) || x$sig_t < sigc)
+    lo_s <- isTRUE(sp$minsignal > 0 && !is.na(x$sshare) && x$sshare < sp$minsignal)
+    if (is.na(x$b_dev)) {
+      say("b-path undefined (d = v1 - v0 <= 0): NIE and NDE are not identified.")
+    } else if (isTRUE(x$lowsignal)) {
+      why <- character(0)
+      if (lo_t) why <- c(why, paste0("t_d = ", txt_f(x$sig_t), " < ", format(sigc)))
+      if (lo_s) why <- c(why, paste0("signal share < ", format(sp$minsignal)))
+      note("b-path, NIE, NDE not identified (", paste(why, collapse = "; "), ").")
+    } else if (!is.na(x$sig_G) && x$sig_G < 100 && !is.na(sigc)) {
+      say("Fewer than 100 clusters: t_d is liberal; check med2s_ci's bound for d.")
     }
-    if (!is.na(x$sig_G) && x$sig_G < 100 && !is.na(x$spec$sigcrit)) {
-      cat("\n  Fewer than 100 clusters: the analytic t_d flag is liberal here\n",
-          "  (false pass ~10% at 34 clusters). Read med2s_ci's bootstrap\n",
-          "  bound on d instead.\n", sep = "")
+    if (!is.na(x$pl_sing_n) && x$pl_sing_n > 0) {
+      say("Placebo refit: ", x$pl_sing_n, " singleton row(s) dropped, ",
+          x$pl_sing_lost, " placebo row(s) lost.")
     }
+  } else {
+    say("Unadjusted b. Inference: med2s_ci.")
+    say("adjust = \"none\": b-path biased toward the mediator's ordinary variation.")
   }
-  if (x$antic_n > 0) {
-    cat("\n  anticipation(", x$spec$anticipation, "): ", x$antic_n,
-        " untreated row(s) before adoption excluded;\n",
-        "  the placebo gap is counted from the end of that window.\n", sep = "")
+  if (x$sing_n > 0) {
+    say("Singletons: ", x$sing_n, " row(s) dropped, ", x$sing_lost,
+        " treated row(s) lost.")
   }
-  cat("\n  Standard errors require med2s_ci(); plug-in SEs are invalid here.\n")
+  nu <- x$unid_n + (if (is.na(x$pl_unid_n)) 0 else x$pl_unid_n)
+  if (nu > 0) {
+    note("Not identified: ", nu, " treated/placebo row(s) dropped; see ?med2s.")
+  }
   invisible(x)
 }

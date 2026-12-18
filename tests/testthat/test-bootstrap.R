@@ -24,6 +24,20 @@ test_that("the bootstrap runs and returns usable intervals", {
                   s[c("total", "a", "nie", "nde"), "hi"]))
 })
 
+test_that("percentiles follow Stata's _pctile when B * 2.5% is a whole number", {
+  # B = 40: the 2.5th percentile is the mean of the 1st and 2nd sorted draws
+  # (_pctile's rule at an integer position). Before 1.1.1, (1 - level)/2 =
+  # 0.025000000000000022 put B*alpha just above 1 and took the 2nd draw alone.
+  b <- boot(sim_cl(1), B = 40)
+  for (s in c("total", "a", "nie")) {
+    v <- sort(b$draws[, s]); v <- v[is.finite(v)]
+    if (length(v) == 40L) {
+      expect_equal(b$summary[s, "lo"], (v[1] + v[2]) / 2, tolerance = 1e-14)
+      expect_equal(b$summary[s, "hi"], (v[39] + v[40]) / 2, tolerance = 1e-14)
+    }
+  }
+})
+
 test_that("the point estimate in the CI object is the unbootstrapped fit", {
   d <- sim_cl(2)
   b <- boot(d)
@@ -104,7 +118,9 @@ test_that("a degenerate resample fails rather than returning a number", {
                 idname = "unit", tname = "time", cluster_var = "cluster",
                 indices = list(rep(1L, 10)))
   expect_equal(b$nvalid, 0L)
-  expect_true(all(is.na(b$draws)))
+  expect_true(all(is.na(b$draws[, colnames(b$draws) != "rc"])))
+  expect_equal(unname(b$draws[, "rc"]), 1)
+  expect_equal(b$nfail, 1L)
 })
 
 test_that("percentile intervals bracket the truth at a plausible rate", {
@@ -124,5 +140,49 @@ test_that("replications that fail are counted, not silently dropped", {
   d <- sim_cl(6)
   b <- boot(d, B = 20)
   expect_lte(b$nvalid, b$B)
-  expect_equal(b$summary["nie", "nvalid"], b$nvalid)
+  expect_equal(b$summary["total", "nvalid"], b$nvalid)
+  expect_equal(b$nvalid, b$B - b$nfail)
+})
+
+test_that("per-rep status: rc, nundef and nfail on the example", {
+  d <- utils::read.csv(system.file("extdata", "med2s_example.csv", package = "med2s"))
+  ci <- med2s_ci(d, yname = "y", mname = "m", treatment = "d", idname = "unit",
+                 tname = "year", cluster_var = "state", n_bootstraps = 30, seed = 5)
+  rc <- ci$draws[, "rc"]
+  expect_equal(ci$nfail, 0L)
+  expect_true(all(rc == 0))
+  expect_equal(ci$nundef, sum(rc == 0 & is.na(ci$draws[, "b_dev"])))
+  expect_equal(ci$nvalid, 30L)
+  f <- tempfile(fileext = ".csv")
+  med2s_save_draws(ci, f)
+  back <- utils::read.csv(f)
+  expect_true(all(c("lowsignal", "rc") %in% names(back)))
+  expect_identical(match(c("mom_v0", "lowsignal", "rc", "rep"), names(back)),
+                   match("mom_v0", names(back)) + 0:3)
+  unlink(f)
+})
+
+test_that("replications where med2s fails are recorded as failures", {
+  # 40 clusters of 5 units x 12 years, only 2 clusters treated: a resample
+  # that draws neither has no treated rows, so med2s fails in it.
+  set.seed(77)
+  adopt <- c(7, 8, rep(NA, 38))
+  d <- expand.grid(year = 1:12, k = 1:5, st = 1:40)
+  d$unit <- d$st * 10 + d$k
+  d$d <- as.integer(!is.na(adopt[d$st]) & d$year >= adopt[d$st])
+  d$m <- d$d * (1 + stats::rnorm(nrow(d))) + stats::rnorm(nrow(d))
+  d$y <- 0.8 * d$m + 0.5 * d$d + stats::rnorm(nrow(d))
+  ci <- med2s_ci(d, yname = "y", mname = "m", treatment = "d", idname = "unit",
+                 tname = "year", cluster_var = "st", n_bootstraps = 60, seed = 4242)
+  dr <- ci$draws
+  failed <- dr[, "rc"] != 0
+  expect_gt(ci$nfail, 0L)
+  expect_equal(ci$nfail, sum(failed))
+  expect_true(all(is.na(dr[failed, colnames(dr) != "rc"])))
+  expect_equal(ci$nvalid, ci$B - ci$nfail)
+  expect_equal(sum(ci$fail_messages), ci$nfail)
+  expect_equal(ci$nundef, sum(!failed & is.na(dr[, "b_dev"])))
+  out <- capture.output(print(ci))
+  expect_true(any(grepl("rep\\(s\\) failed and were dropped", out)))
+  expect_true(all(nchar(out) <= 78L))
 })

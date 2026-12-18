@@ -78,7 +78,9 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
   xs  <- if (is.null(x))        NULL else d[, x,        drop = FALSE]
   fs_args <- list(keep_singletons = keep_singletons, engine = engine, tol = tol, w = w)
 
-  out <- list(anticipation = as.integer(anticipation), antic_n = sum(drop_a))
+  out <- list(anticipation = as.integer(anticipation), antic_n = sum(drop_a),
+              N = nrow(d), n_clusters = length(unique(cl)),
+              n_units = length(unique(unit)))
   mopts <- list(yname = yname, mname = mname, treatment = treatment,
                 idname = idname, tname = tname, cluster_var = cluster_var,
                 covars = covars, covars_m = covars_m, x = x,
@@ -114,6 +116,7 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
   # ---- placebo grid ----
   if ("placebo" %in% tests) {
     rows <- list()
+    b_unadj <- NA_real_
     for (g in gap) for (kk in k) {
       r <- tryCatch(do.call(med2s, c(list(data = d0, adjust = "placebo",
                                           adjgap = as.integer(g), adjk = as.integer(kk)), mopts)),
@@ -121,6 +124,7 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
       rows[[length(rows) + 1L]] <- if (is.null(r)) {
         c(g, kk, 0, rep(NA_real_, 8))
       } else {
+        if (is.na(b_unadj)) b_unadj <- r$b_dev_unadj
         c(g, kk, r$pl_n, r$b_pl, r$b_pl_se, r$sshare, r$sig_t, r$b_dev, r$nie,
           r$pl_adopt_idx, r$pl_npre)
       }
@@ -130,6 +134,8 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
                    "nie", "adopt_idx", "npre")
     if (all(pg$N == 0)) stop("placebo grid: every (gap, k) window failed")
     out$placebo <- pg
+    out$placebo_b_unadj <- b_unadj
+    out$adjgap <- as.integer(adjgap); out$adjk <- as.integer(adjk)
   }
 
   # ---- trend: the unit-trend and joint-growth tests ----
@@ -173,6 +179,7 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
   }
   out$tests <- tests
   out$weights <- weights
+  out$yname <- yname; out$mname <- mname; out$treatment <- treatment
   class(out) <- "med2s_diag"
   out
 }
@@ -458,32 +465,108 @@ diag_growth <- function(y, m, uY, uM, tr, unit, time, cl, est, trrows, urows, b_
 
 #' @export
 print.med2s_diag <- function(x, ...) {
-  f <- function(v, d = 4) if (is.null(v) || !is.finite(v)) "      ." else formatC(v, format = "f", digits = d, width = 9)
-  cat("med2s_diag -- tests:", paste(x$tests, collapse = " "), "\n")
+  say()
+  say(hdr_line("med2s diagnostics", "Number of obs", fmt_n(x$N)))
+  say(hdr_line(paste0("Outcome:   ", x$yname), "Clusters", fmt_n(x$n_clusters)))
+  say(hdr_line(paste0("Mediator:  ", x$mname), "Units", fmt_n(x$n_units)))
+  if (!is.null(x$weights)) {
+    say(hdr_line(paste0("Treatment: ", x$treatment), "Weights", x$weights))
+  } else {
+    say("Treatment: ", x$treatment)
+  }
+  f2 <- function(v) fmt_f(v, 2L)
+  f3 <- function(v) fmt_f(v, 3L)
+
   if ("anticipation" %in% x$tests) {
-    cat("ANTICIPATION: pre-adoption ATTs over", x$ant_k, "period(s),", x$ant_n, "rows\n")
-    cat("  Y  ATT", f(x$ant_total), " se", f(x$ant_total_se), " p", f(x$ant_total_p), "\n")
-    cat("  M  ATT", f(x$ant_a), " se", f(x$ant_a_se), " p", f(x$ant_a_p), "\n")
-    cat(if (x$ant_flag == 1) "  -> ANTICIPATION (either p < 0.025): raise anticipation.\n"
-        else "  -> no pre-adoption shift detected (weak evidence when only M anticipates).\n")
+    say()
+    say("Anticipation: ATT in the ", x$ant_k, " period(s) before ",
+        if (x$anticipation > 0) "the anticipation window" else "adoption",
+        " (", x$ant_n, " rows)")
+    say(hl_top())
+    say(at_cols(list(14L, "|"), list(23L, "ATT"), list(30L, "Std err"), list(46L, "z"),
+                list(54L, "P>|z|")))
+    say(hl_mid())
+    fm <- list(fmt_g, fmt_g, f2, f3)
+    say(trow("Y", list(x$ant_total, x$ant_total_se, x$ant_total_z, x$ant_total_p), fm))
+    say(trow("M", list(x$ant_a, x$ant_a_se, x$ant_a_z, x$ant_a_p), fm))
+    say(hl_top())
+    if (isTRUE(x$ant_flag == 1)) {
+      say("Pre-adoption shift (p < .025): raise anticipation.")
+    } else {
+      say("No shift detected (flag: p < .025); low power: set anticipation generously.")
+    }
   }
+
   if (!is.null(x$placebo)) {
-    cat("PLACEBO GRID (b_adj should be stable across windows)\n")
-    print(x$placebo, digits = 4, row.names = FALSE)
+    P <- x$placebo
+    say()
+    say("Placebo grid: b should be stable across windows")
+    say(hl_top())
+    say(formatC("gap", width = 5L), formatC("k", width = 5L), "   |",
+        formatC("N", width = 11L), formatC("b_pl", width = 11L), formatC("t_d", width = 11L),
+        formatC("b_adj", width = 11L), formatC("NIE", width = 11L))
+    say(hl_mid())
+    say(formatC("treated", width = 12L), " |", strrep(" ", 11L), "  ",
+        fmt_g(x$placebo_b_unadj))
+    for (i in seq_len(nrow(P))) {
+      star <- if (!is.null(x$adjgap) && P$gap[i] == x$adjgap && P$k[i] == x$adjk) "*" else ""
+      say(sprintf("%5.0f%5.0f", P$gap[i], P$k[i]), formatC(star, width = -2L, flag = "-"),
+          " |", fmt_n(P$N[i], 11L), "  ", fmt_g(P$b_pl[i]), "  ", f2(P$t_d[i]),
+          "  ", fmt_g(P$b_adj[i]), "  ", fmt_g(P$nie[i]))
+    }
+    say(hl_top())
+    say("* headline window. b_pl: slope on placebo rows (treated: unadjusted b).")
   }
+
   if ("trend" %in% x$tests) {
-    cat("UNIT TRENDS: M F", f(x$trend_m_f, 3), " p", f(x$trend_m_p), "   Y F", f(x$trend_y_f, 3),
-        " p", f(x$trend_y_p), "\n")
-    cat(if (isTRUE(x$trend_flag == 1)) "  -> UNIT TRENDS IN M: report as a limitation.\n"
-        else "  -> no unit trends detected in M.\n")
-    cat("JOINT GROWTH:", x$growth_ne, "event times; a-slope", f(x$growth_a_slope), "p", f(x$growth_a_p),
-        "; direct-effect slope", f(x$growth_nde_slope), "p", f(x$growth_nde_p), "\n")
-    if (isTRUE(x$growth_flag == 1)) cat("  -> JOINT GROWTH: predicted b bias",
-                                    if (x$growth_dir > 0) "UPWARD" else "DOWNWARD", "\n")
+    tref <- if (isTRUE(x$trend_ref == 1)) {
+      paste0("t(", x$trend_G - 1, "), clustered")
+    } else {
+      paste0("F(", x$trend_m_q, ", ", x$trend_m_dfr, ")")
+    }
+    say()
+    say("Unit trends in untreated residuals (", tref, ")")
+    say(hl_top())
+    say(at_cols(list(14L, "|"), list(25L, "F"), list(35L, "t"), list(42L, "P-value")))
+    say(hl_mid())
+    fm <- list(f2, f2, f3)
+    say(trow("M", list(x$trend_m_f, x$trend_m_t, x$trend_m_p), fm))
+    say(trow("Y", list(x$trend_y_f, x$trend_y_t, x$trend_y_p), fm))
+    say(hl_top())
+    if (isTRUE(x$trend_flag == 1)) {
+      note("Unit trends in M (p < .05): b biased toward ",
+           formatC(x$trend_slope, format = "g", digits = 3),
+           " (Y-on-M trend slope). Report as a limitation.")
+    } else {
+      say("No unit trends in M (flag: p < .05).")
+    }
+
+    say()
+    say("Joint growth over ", if (is.na(x$growth_ne)) "." else x$growth_ne, " event times")
+    say(hl_top())
+    say(at_cols(list(14L, "|"), list(21L, "Slope"), list(30L, "Std err"), list(42L, "P>|z|")))
+    say(hl_mid())
+    fm <- list(fmt_g, fmt_g, f3)
+    say(trow("a-path", list(x$growth_a_slope, x$growth_a_se, x$growth_a_p), fm))
+    say(trow("direct", list(x$growth_nde_slope, x$growth_nde_se, x$growth_nde_p), fm))
+    say(hl_top())
+    if (isTRUE(x$growth_flag == 1)) {
+      say("Joint growth (both p < .05): b biased ",
+          if (x$growth_dir > 0) "upward" else "downward", ". Report as a limitation.")
+    } else if (isTRUE(x$growth_flag == 0)) {
+      say("No joint growth (flag: both p < .05).")
+    } else {
+      say("Not computed: fewer than 3 event times, or b undefined.")
+    }
   }
+
   if ("clusters" %in% x$tests) {
-    cat("CLUSTERS: G", x$cl_G, " treated", x$cl_G_treated, " units", x$cl_units,
-        " effective G", formatC(x$cl_G_eff, format = "f", digits = 1), "\n")
+    say()
+    say("Clusters: ", x$cl_G, " (", x$cl_G_treated, " with treated rows); effective ",
+        sprintf("%.1f", x$cl_G_eff), ".")
+    if (isTRUE(x$cl_nested == 0)) {
+      say("Units are not nested in clusters: some unit is in more than one.")
+    }
   }
   invisible(x)
 }
