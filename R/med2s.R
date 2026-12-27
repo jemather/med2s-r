@@ -397,7 +397,9 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
     sg <- rowsum(wr * m0$rm[rr] * e, as.character(clvar[sub][rr]), reorder = FALSE)
     G0 <- nrow(sg)
     sxx <- sum(wr * m0$rm[rr]^2)
-    if (G0 > 1) b_pl_se <- sqrt(G0 / (G0 - 1) * sum(sg^2)) / sxx
+    # one cluster (1.1.2): the scores sum to zero, so the SE is 0, as in
+    # Stata and Python (was NA)
+    b_pl_se <- if (G0 > 1) sqrt(G0 / (G0 - 1) * sum(sg^2)) / sxx else 0
   }
 
   b_adj <- NA_real_
