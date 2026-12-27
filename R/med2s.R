@@ -495,7 +495,9 @@ print.med2s <- function(x, ...) {
     lo_t <- !is.na(sigc) && (is.na(x$sig_t) || x$sig_t < sigc)
     lo_s <- isTRUE(sp$minsignal > 0 && !is.na(x$sshare) && x$sshare < sp$minsignal)
     if (is.na(x$b_dev)) {
-      say("b-path undefined (d = v1 - v0 <= 0): NIE and NDE are not identified.")
+      # 1.1.3: name the no-placebo-rows case (d is missing then), as Stata 1.1.2
+      say(if (isTRUE(x$pl_n == 0)) "b-path undefined (no placebo rows left): NIE and NDE are not identified."
+          else "b-path undefined (d = v1 - v0 <= 0): NIE and NDE are not identified.")
     } else if (isTRUE(x$lowsignal)) {
       why <- character(0)
       if (lo_t) why <- c(why, paste0("t_d = ", txt_f(x$sig_t), " < ", format(sigc)))
