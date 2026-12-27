@@ -26,7 +26,7 @@ test_that("the bootstrap runs and returns usable intervals", {
 
 test_that("percentiles follow Stata's _pctile when B * 2.5% is a whole number", {
   # B = 40: the 2.5th percentile is the mean of the 1st and 2nd sorted draws
-  # (_pctile's rule at an integer position). Before 1.1.1, (1 - level)/2 =
+  # (_pctile's rule at an integer position). Before 2026-12-16, (1 - level)/2 =
   # 0.025000000000000022 put B*alpha just above 1 and took the 2nd draw alone.
   b <- boot(sim_cl(1), B = 40)
   for (s in c("total", "a", "nie")) {

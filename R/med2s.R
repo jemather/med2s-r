@@ -397,7 +397,7 @@ med2s_placebo <- function(y, m, tr, unit, time, est, cvY, cvM, xs = NULL,
     sg <- rowsum(wr * m0$rm[rr] * e, as.character(clvar[sub][rr]), reorder = FALSE)
     G0 <- nrow(sg)
     sxx <- sum(wr * m0$rm[rr]^2)
-    # one cluster (1.1.2): the scores sum to zero, so the SE is 0, as in
+    # one cluster (1.1.0, 2026-12-27): the scores sum to zero, so the SE is 0, as in
     # Stata and Python (was NA)
     b_pl_se <- if (G0 > 1) sqrt(G0 / (G0 - 1) * sum(sg^2)) / sxx else 0
   }
@@ -495,7 +495,7 @@ print.med2s <- function(x, ...) {
     lo_t <- !is.na(sigc) && (is.na(x$sig_t) || x$sig_t < sigc)
     lo_s <- isTRUE(sp$minsignal > 0 && !is.na(x$sshare) && x$sshare < sp$minsignal)
     if (is.na(x$b_dev)) {
-      # 1.1.3: name the no-placebo-rows case (d is missing then), as Stata 1.1.2
+      # 1.1.0 (2026-12-27): name the no-placebo-rows case (d is missing then), as Stata
       say(if (isTRUE(x$pl_n == 0)) "b-path undefined (no placebo rows left): NIE and NDE are not identified."
           else "b-path undefined (d = v1 - v0 <= 0): NIE and NDE are not identified.")
     } else if (isTRUE(x$lowsignal)) {

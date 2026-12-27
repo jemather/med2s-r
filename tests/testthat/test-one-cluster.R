@@ -1,12 +1,12 @@
-# One treated cluster (1.1.2, 2026-12-27): every quantity against Stata
-# med2s 1.1.1. A bootstrap draw that picks a single treated cluster is med2s
+# One treated cluster (1.1.0, 2026-12-27): every quantity against Stata
+# med2s 1.1.0. A bootstrap draw that picks a single treated cluster is med2s
 # on a panel with one treated cluster: here the example panel cut to state 1
 # (treated) and the never-treated states 31-40. With G = 1 the clustered SE
-# of the placebo slope is 0, as in Stata and Python (R 1.1.1 gave NA); sig_se
+# of the placebo slope is 0, as in Stata and Python (R gave NA before 2026-12-27); sig_se
 # is missing and the estimate is flagged. Reference values:
 # fixtures/stata_g1.csv (python/tests/stata/stata_g1_reference.do in med2s-py).
 
-test_that("one treated cluster matches Stata 1.1.1", {
+test_that("one treated cluster matches Stata 1.1.0", {
   d <- utils::read.csv(system.file("extdata", "med2s_example.csv", package = "med2s"))
   d <- d[d$state == 1 | d$state >= 31, ]
   expect_equal(nrow(d), 660L)

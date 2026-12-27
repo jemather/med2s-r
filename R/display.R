@@ -1,4 +1,4 @@
-# Display helpers shared by the print methods (1.1.1 compact output). They
+# Display helpers shared by the print methods (1.1.0 compact output). They
 # mirror Stata's estimation-table layout: a 78-column table with a 13-column
 # label stub, values in 9-wide general format, and counts with commas.
 

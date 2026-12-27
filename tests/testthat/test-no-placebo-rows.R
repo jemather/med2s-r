@@ -1,5 +1,5 @@
-# 1.1.3: every treated unit has 4 pre-periods, so under the default window
-# (gap 1, k 3) the placebo refit keeps no rows (pl_n 0). As Stata med2s 1.1.2:
+# 1.1.0 (2026-12-27): every treated unit has 4 pre-periods, so under the default window
+# (gap 1, k 3) the placebo refit keeps no rows (pl_n 0). As Stata med2s 1.1.0:
 # no warning, missing placebo readouts, and a note that names the case.
 test_that("no placebo rows left: silent, NA readouts, clear note", {
   set.seed(1)

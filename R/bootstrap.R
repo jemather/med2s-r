@@ -128,7 +128,7 @@ med2s_ci <- function(data, ..., n_bootstraps = 1000L, level = 0.95,
 
   # Percentiles in percent, as Stata's _pctile takes them: (1 - level)/2 as a
   # proportion is 0.025000000000000022, which makes B*alpha land just above
-  # an integer and picks one draw where _pctile averages two (fixed 1.1.1).
+  # an integer and picks one draw where _pctile averages two (fixed in 1.1.0, 2026-12-16).
   plo <- (100 - round(100 * level, 8)) / 2
   phi <- 100 - plo
   summ <- t(vapply(stats_kept, function(s) {

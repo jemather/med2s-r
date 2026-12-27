@@ -1,4 +1,4 @@
-# The printed output (1.1.1 compact display): each print method runs, shows
+# The printed output (1.1.0 compact display): each print method runs, shows
 # its key labels and fits 78 columns. Values are tested elsewhere.
 ex <- function() utils::read.csv(system.file("extdata", "med2s_example.csv", package = "med2s"))
 eargs <- list(yname = "y", mname = "m", treatment = "d", idname = "unit",
