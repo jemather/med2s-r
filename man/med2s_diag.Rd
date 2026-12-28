@@ -34,7 +34,9 @@ med2s_diag(
 \item{data}{a data frame.}
 
 \item{yname, mname, treatment}{column names: outcome, mediator, and the 0/1
-or logical treatment indicator.}
+or logical treatment indicator. `mname` may name two to nine mediators
+(1.1.0, branch multimed): the joint decomposition, an object of class
+`med2s_multi` (see [med2s_multi_fit()]).}
 
 \item{idname, tname}{column names of the unit and period identifiers.}
 

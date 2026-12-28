@@ -44,3 +44,7 @@ share of the treatment-induced mediator variance (0, the default, is exact
 if the mediator is causal and conservative if it is partly a proxy). The
 breakdown share is the smallest share at which the NIE interval includes 0.
 }
+\details{
+With draws from two or more mediators (1.1.0, branch multimed) it runs
+[med2s_sens_multi()] (pi = 0 only).
+}

@@ -127,6 +127,9 @@ sens_eval <- function(d, s, p, dc, dv, lo, hi) {
 #' if the mediator is causal and conservative if it is partly a proxy). The
 #' breakdown share is the smallest share at which the NIE interval includes 0.
 #'
+#' With draws from two or more mediators (1.1.0, branch multimed) it runs
+#' [med2s_sens_multi()] (pi = 0 only).
+#'
 #' @param draws a `med2s_ci` object, a data frame in the [med2s_draws()]
 #'   layout, or the path of a CSV in that layout (written by
 #'   [med2s_save_draws()], by the Python package, or exported from a Stata
@@ -146,6 +149,10 @@ med2s_sens <- function(draws, share = seq(0, 1, by = 0.1), pi = 0, level = NULL,
   src <- if (is.character(draws)) draws
          else if (inherits(draws, "med2s_ci")) "med2s_ci object" else "data frame"
   d <- load_draws(draws)
+  # 1.1.0 (2026-12-28, branch multimed): draws with two or more mediators
+  if (isTRUE(as.integer(attr(d, "K")) > 1L)) {
+    return(med2s_sens_multi(d, share, pi, level, tolerance, nobreakdown, force, src))
+  }
   need <- c("a", "total", "mom_c1", "mom_v1", "mom_c0", "mom_v0", "pe_a", "pe_total",
             "pe_mom_c1", "pe_mom_v1", "pe_mom_c0", "pe_mom_v0")
   miss <- setdiff(need, names(d))
@@ -257,6 +264,17 @@ med2s_report <- function(draws_list, labels = NULL, pi = 0, level = NULL,
   }
   if (!is.null(labels) && length(labels) != length(draws_list)) {
     stop(length(labels), " labels for ", length(draws_list), " draws")
+  }
+  # 1.1.0 (2026-12-28, branch multimed): draws with two or more mediators get
+  # their own table; the two kinds cannot share one
+  dl <- lapply(draws_list, load_draws)
+  multi <- vapply(dl, function(d) isTRUE(as.integer(attr(d, "K")) > 1L), TRUE)
+  if (any(multi) && !all(multi)) {
+    stop("med2s_report: draws with one mediator and draws with several cannot share a table")
+  }
+  if (all(multi)) {
+    if (pi != 0) stop("med2s_report: pi is available with one mediator only (several mediators: pi = 0)")
+    return(med2s_report_multi(dl, labels, level, export, force))
   }
   rows <- list(); labs <- character(); wts <- character(); lev1 <- NULL
   for (i in seq_along(draws_list)) {

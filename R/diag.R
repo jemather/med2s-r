@@ -46,6 +46,14 @@ med2s_diag <- function(data, yname, mname, treatment, idname, tname,
   bad <- setdiff(tests, c("anticipation", "placebo", "trend", "clusters"))
   if (length(bad)) stop("unknown test(s): ", paste(bad, collapse = ", "))
 
+  # 1.1.0 (2026-12-28, branch multimed): two or more mediators (R/multidiag.R)
+  if (length(mname) > 1L) {
+    return(med2s_diag_multi(data, yname, mname, treatment, idname, tname, cluster_var,
+                            tests, covars, covars_m, x, anticipation, adjgap, adjk,
+                            gap, k, antk, minsupp, sigcrit, keep_singletons, engine,
+                            tol, weights))
+  }
+
   # sample before anticipation(): complete on everything (Stata touse0)
   need <- c(yname, mname, treatment, idname, tname, x, covars, covars_m, cluster_var, weights)
   miss <- setdiff(need, names(data))

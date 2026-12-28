@@ -222,3 +222,136 @@ test_that("several mediators: med2s_ci replays Stata's draws", {
     expect_true(all(c("pe_S1_11", "pe_sig_t_1", "pe_sshare_2", "rep") %in% names(d)))
   }
 })
+
+mm_dspecs <- list(
+  `0` = list(cluster_var = "state"),
+  `1` = list(cluster_var = "unit"),
+  `2` = list(cluster_var = "state", anticipation = 1L),
+  `3` = list(cluster_var = "state", covars = "xc"),
+  `4` = list(cluster_var = "state", x = "xc"),
+  `5` = list(cluster_var = "state", keep_singletons = TRUE),
+  `6` = list(cluster_var = "cl_str", antk = 3L, gap = c(0L, 2L), k = c(2L, 3L))
+)
+
+# a med2s_diag_multi value under a Python name
+mm_dget <- function(r, nm) {
+  pat <- list(
+    c("^ant_a([0-9])$", "ant_a"), c("^ant_a([0-9])_se$", "ant_a_se"),
+    c("^ant_a([0-9])_z$", "ant_a_z"), c("^ant_a([0-9])_p$", "ant_a_p"),
+    c("^ant_flag([0-9])$", "ant_flag_k"), c("^trend_flag([0-9])$", "trend_flag_k"),
+    c("^trend_ref([0-9])$", "trend_ref_k"), c("^trend_G([0-9])$", "trend_G_k"),
+    c("^trend_corr([0-9])$", "trend_corr"), c("^trend_slope([0-9])$", "trend_slope"),
+    c("^growth_flag([0-9])$", "growth_flag_k"), c("^growth_dir([0-9])$", "growth_dir"),
+    c("^growth_b([0-9])_se$", "growth_b_se"), c("^growth_nde_bcov([0-9])$", "growth_nde_bcov"))
+  for (p in pat) {
+    if (grepl(p[1], nm)) return(unname(as.numeric(r[[p[2]]][as.integer(sub(p[1], "\\1", nm))])))
+  }
+  m <- regmatches(nm, regexec("^trend_m([0-9])_(share|f|p|t|q|dfr)$", nm))[[1]]
+  if (length(m)) return(unname(as.numeric(r[[paste0("trend_m_", m[3])]][as.integer(m[2])])))
+  m <- regmatches(nm, regexec("^growth_a([0-9])_(slope|rate|mean|se|z|p)$", nm))[[1]]
+  if (length(m)) return(unname(as.numeric(r[[paste0("growth_a_", m[3])]][as.integer(m[2])])))
+  v <- r[[nm]]
+  if (is.null(v)) return(NULL)
+  as.numeric(v)
+}
+
+test_that("several mediators: med2s_diag equals Python's med2s_multi_diag", {
+  ref <- utils::read.csv(fxm("mm_diag.csv"), stringsAsFactors = FALSE)
+  pref <- utils::read.csv(fxm("mm_diag_placebo.csv"), stringsAsFactors = FALSE)
+  bad <- character(0)
+  ncmp <- 0L
+  worst <- 0
+  for (p in c("mm2", "mm3", "mmcol", "mmg")) {
+    df <- utils::read.csv(fxm(paste0(p, ".csv")))
+    specs <- if (p %in% c("mmcol", "mmg")) "0" else names(mm_dspecs)
+    for (s in specs) for (wtd in 0:1) {
+      r <- do.call(med2s_diag, c(list(data = df, yname = "Y", mname = mm_meds(p),
+                                      treatment = "D", idname = "unit", tname = "time",
+                                      weights = if (wtd == 1) "wt" else NULL), mm_dspecs[[s]]))
+      expect_s3_class(r, "med2s_diag_multi")
+      rr <- ref[ref$panel == p & ref$spec == as.integer(s) & ref$weighted == wtd, ]
+      for (i in seq_len(nrow(rr))) {
+        v <- mm_dget(r, rr$name[i])
+        if (is.null(v)) { bad <- c(bad, paste("missing in R:", rr$name[i])); next }
+        ncmp <- ncmp + 1L
+        if (!mm_close(v, rr$value[i], 1e-7)) {
+          bad <- c(bad, sprintf("%s/%s/%d %s: R %.10g vs %.10g", p, s, wtd, rr$name[i], v, rr$value[i]))
+        } else if (!is.na(v)) {
+          worst <- max(worst, abs(v - rr$value[i]) / max(1, abs(rr$value[i])))
+        }
+      }
+      pp <- pref[pref$panel == p & pref$spec == as.integer(s) & pref$weighted == wtd, ]
+      for (i in seq_len(nrow(pp))) {
+        col <- pp$col[i]
+        if (p == "mmcol" && col == "t_lam") next
+        rc <- if (grepl("^b[0-9]$", col)) paste0("b_", substr(col, 2, 2)) else col
+        v <- r$placebo[[rc]][pp$row[i]]
+        ncmp <- ncmp + 1L
+        if (!mm_close(v, pp$value[i], 1e-7)) bad <- c(bad, paste(p, s, wtd, "placebo", pp$row[i], col))
+      }
+    }
+  }
+  expect_equal(unique(bad), character(0))
+  expect_gt(ncmp, 3500L)
+  message(sprintf("several mediators, diag: %d values, max rel diff %.2e", ncmp, worst))
+  df <- utils::read.csv(fxm("mmg.csv"))
+  r <- med2s_diag(df, "Y", c("M1", "M2"), "D", "unit", "time", cluster_var = "state")
+  expect_equal(unname(r$growth_flag_k), c(0, 1))
+  expect_equal(unname(r$trend_flag_k), c(0L, 1L))
+  out <- utils::capture.output(print(r))
+  expect_true(all(nchar(out) <= 78L))
+})
+
+test_that("several mediators: med2s_sens and med2s_report equal Python on Stata's draws", {
+  cis <- lapply(names(mm_runs), mm_stata_ci)
+  names(cis) <- names(mm_runs)
+  tab <- utils::read.csv(fxm("mm_sens_table.csv"), stringsAsFactors = FALSE)
+  sr <- utils::read.csv(fxm("mm_sens_r.csv"), stringsAsFactors = FALSE)
+  pyc <- function(col) {
+    m <- regmatches(col, regexec("^(b|nie)([0-9])(_lo|_hi)?$", col))[[1]]
+    if (length(m)) return(paste0(m[2], "_", m[3], m[4]))
+    m <- regmatches(col, regexec("^ci([0-9])_has0$", col))[[1]]
+    if (length(m)) return(paste0("ci_has0_", m[2]))
+    col
+  }
+  bad <- character(0)
+  for (run in names(cis)) {
+    sn <- med2s_sens(cis[[run]])
+    expect_s3_class(sn, "med2s_sens_multi")
+    tt <- tab[tab$run == run, ]
+    for (i in seq_len(nrow(tt))) {
+      v <- sn$table[[pyc(tt$col[i])]][tt$row[i]]
+      if (!mm_close(v, tt$value[i], 1e-8)) bad <- c(bad, paste(run, tt$row[i], tt$col[i], v, tt$value[i]))
+    }
+    rr <- sr[sr$run == run, ]
+    for (i in seq_len(nrow(rr))) {
+      nm <- rr$name[i]
+      v <- if (grepl("^b[0-9]_pe$", nm)) sn$b_pe[as.integer(substr(nm, 2, 2))]
+           else if (grepl("^a[0-9]_pe$", nm)) sn$a_pe[as.integer(substr(nm, 2, 2))]
+           else if (grepl("^breakdown_share[0-9]$", nm)) sn$breakdown_share_k[as.integer(sub("breakdown_share", "", nm))]
+           else sn[[nm]]
+      if (!mm_close(unname(as.numeric(v)), rr$value[i], 1e-8)) bad <- c(bad, paste(run, nm, v, rr$value[i]))
+    }
+    expect_true(all(nchar(utils::capture.output(print(sn))) <= 78L))
+    expect_error(med2s_sens(cis[[run]], pi = 0.2), "one mediator only")
+  }
+  rep <- med2s_report(unname(cis))
+  expect_s3_class(rep, "med2s_report_multi")
+  pr <- utils::read.csv(fxm("mm_report.csv"), stringsAsFactors = FALSE)
+  for (i in seq_len(nrow(pr))) {
+    v <- rep[[pr$col[i]]][pr$row[i]]
+    if (!mm_close(as.numeric(v), pr$value[i], 1e-8)) bad <- c(bad, paste("report", pr$row[i], pr$col[i], v, pr$value[i]))
+  }
+  expect_equal(bad, character(0))
+  expect_true(all(nchar(utils::capture.output(print(rep))) <= 78L))
+  # draws saved to CSV read back the same
+  f <- tempfile(fileext = ".csv")
+  med2s_save_draws(cis$mm, f)
+  expect_equal(med2s_sens(f)$breakdown_share_k, med2s_sens(cis$mm)$breakdown_share_k)
+  # one and several mediators cannot share a table
+  df <- utils::read.csv(fxm("mm2.csv"))
+  one <- med2s_ci(df, "Y", "M1", "D", "unit", "time", cluster_var = "state",
+                  n_bootstraps = 5L, seed = 1L, warn_grid = FALSE)
+  expect_error(med2s_report(list(cis$mm, one)), "cannot share")
+  expect_error(med2s_report(list(cis$mm), pi = 0.2), "one mediator only")
+})
