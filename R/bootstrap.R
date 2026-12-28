@@ -43,6 +43,11 @@ med2s_ci <- function(data, ..., n_bootstraps = 1000L, level = 0.95,
                      seed = NULL, indices = NULL, return_draws = TRUE,
                      progress = FALSE) {
   pe <- med2s(data, ...)
+  # 1.1.0 (2026-12-28, branch multimed): two or more mediators (R/multi.R)
+  if (inherits(pe, "med2s_multi")) {
+    return(med2s_ci_multi(data, pe, n_bootstraps, level, seed, indices,
+                          return_draws, progress))
+  }
   sp <- pe$spec
   cl <- sp$cluster_var
   if (!cl %in% names(data)) stop("cluster_var not found: ", cl)

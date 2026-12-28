@@ -16,6 +16,7 @@
 #'   and `adjust`.
 #' @export
 med2s_draws <- function(ci, mediator = NULL) {
+  if (inherits(ci, "med2s_ci_multi")) return(multi_draws(ci, mediator))
   if (is.null(ci$draws)) stop("med2s_ci was run with return_draws = FALSE")
   pe <- ci$point
   sp <- pe$spec
@@ -59,6 +60,7 @@ med2s_draws <- function(ci, mediator = NULL) {
 med2s_save_draws <- function(ci, file, mediator = NULL) {
   d <- med2s_draws(ci, mediator)
   d$meta_level <- attr(d, "level")
+  if (!is.null(attr(d, "K"))) d$meta_K <- attr(d, "K")
   d$meta_mediator <- attr(d, "mediator")
   d$meta_adjust <- attr(d, "adjust")
   if (!is.null(attr(d, "weights"))) d$meta_weights <- attr(d, "weights")
@@ -74,10 +76,10 @@ med2s_save_draws <- function(ci, file, mediator = NULL) {
 
 # draws table and metadata from a med2s_ci object, a data frame or a CSV path
 load_draws <- function(draws) {
-  if (inherits(draws, "med2s_ci")) draws <- med2s_draws(draws)
+  if (inherits(draws, "med2s_ci") || inherits(draws, "med2s_ci_multi")) draws <- med2s_draws(draws)
   if (is.character(draws)) {
     d <- utils::read.csv(draws, stringsAsFactors = FALSE)
-    for (k in c("level", "mediator", "adjust", "weights")) {
+    for (k in c("level", "mediator", "adjust", "weights", "K")) {
       mk <- paste0("meta_", k)
       if (mk %in% names(d)) attr(d, k) <- d[[mk]][1]
     }

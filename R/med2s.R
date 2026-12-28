@@ -22,7 +22,9 @@
 #'
 #' @param data a data frame.
 #' @param yname,mname,treatment column names: outcome, mediator, and the 0/1
-#'   or logical treatment indicator.
+#'   or logical treatment indicator. `mname` may name two to nine mediators
+#'   (1.1.0, branch multimed): the joint decomposition, an object of class
+#'   `med2s_multi` (see [med2s_multi_fit()]).
 #' @param idname,tname column names of the unit and period identifiers.
 #' @param cluster_var column name to cluster on; defaults to `idname`. Used
 #'   only by [med2s_ci()].
@@ -92,6 +94,16 @@ med2s <- function(data, yname, mname, treatment, idname, tname,
   }
   anticipation <- as.integer(anticipation)
   if (anticipation < 0L) stop("anticipation must be >= 0")
+
+  # 1.1.0 (2026-12-28, branch multimed): two or more mediators go to the joint
+  # estimator (R/multi.R); with one, nothing below changes
+  if (length(mname) > 1L) {
+    return(med2s_multi_fit(data, yname, mname, treatment, idname, tname,
+                           cluster_var, covars, covars_m, x, weights, bpath,
+                           adjust, adjgap, adjk, sigcrit, minsignal,
+                           anticipation, version, keep_singletons, engine,
+                           tol, warn_grid, match.call()))
+  }
 
   need <- c(yname, mname, treatment, idname, tname, covars, covars_m, x, weights)
   miss <- setdiff(need, names(data))
