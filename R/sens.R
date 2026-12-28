@@ -61,6 +61,9 @@ med2s_save_draws <- function(ci, file, mediator = NULL) {
   d <- med2s_draws(ci, mediator)
   d$meta_level <- attr(d, "level")
   if (!is.null(attr(d, "K"))) d$meta_K <- attr(d, "K")
+  # 1.1.0 (2026-12-28): several mediators also store the names (meta_mediators),
+  # so a custom label does not lose them
+  if (!is.null(attr(d, "mediators"))) d$meta_mediators <- attr(d, "mediators")
   d$meta_mediator <- attr(d, "mediator")
   d$meta_adjust <- attr(d, "adjust")
   if (!is.null(attr(d, "weights"))) d$meta_weights <- attr(d, "weights")
@@ -79,7 +82,7 @@ load_draws <- function(draws) {
   if (inherits(draws, "med2s_ci") || inherits(draws, "med2s_ci_multi")) draws <- med2s_draws(draws)
   if (is.character(draws)) {
     d <- utils::read.csv(draws, stringsAsFactors = FALSE)
-    for (k in c("level", "mediator", "adjust", "weights", "K")) {
+    for (k in c("level", "mediator", "adjust", "weights", "K", "mediators")) {
       mk <- paste0("meta_", k)
       if (mk %in% names(d)) attr(d, k) <- d[[mk]][1]
     }
@@ -147,7 +150,7 @@ sens_eval <- function(d, s, p, dc, dv, lo, hi) {
 med2s_sens <- function(draws, share = seq(0, 1, by = 0.1), pi = 0, level = NULL,
                        tolerance = 0.0005, nobreakdown = FALSE, force = FALSE) {
   src <- if (is.character(draws)) draws
-         else if (inherits(draws, "med2s_ci")) "med2s_ci object" else "data frame"
+         else if (inherits(draws, c("med2s_ci", "med2s_ci_multi"))) "med2s_ci object" else "data frame"
   d <- load_draws(draws)
   # 1.1.0 (2026-12-28, branch multimed): draws with two or more mediators
   if (isTRUE(as.integer(attr(d, "K")) > 1L)) {
@@ -259,7 +262,9 @@ med2s_sens <- function(draws, share = seq(0, 1, by = 0.1), pi = 0, level = NULL,
 #' @export
 med2s_report <- function(draws_list, labels = NULL, pi = 0, level = NULL,
                          export = NULL, force = FALSE) {
-  if (inherits(draws_list, "med2s_ci") || is.data.frame(draws_list) || is.character(draws_list) && length(draws_list) == 1) {
+  # 1.1.0 (2026-12-28, review): a bare med2s_ci_multi object is one run (it
+  # was taken for a list of runs); each file is read once
+  if (inherits(draws_list, c("med2s_ci", "med2s_ci_multi")) || is.data.frame(draws_list) || is.character(draws_list) && length(draws_list) == 1) {
     draws_list <- list(draws_list)
   }
   if (!is.null(labels) && length(labels) != length(draws_list)) {
@@ -278,7 +283,7 @@ med2s_report <- function(draws_list, labels = NULL, pi = 0, level = NULL,
   }
   rows <- list(); labs <- character(); wts <- character(); lev1 <- NULL
   for (i in seq_along(draws_list)) {
-    d <- load_draws(draws_list[[i]])
+    d <- dl[[i]]
     need <- c("total", "dev_nie", "dev_nde", "pe_total", "pe_dev_nie", "pe_dev_nde", "pe_mom_c1")
     miss <- setdiff(need, names(d))
     if (length(miss)) stop("med2s_report: draws ", i, " have no column(s) ", paste(miss, collapse = ", "))

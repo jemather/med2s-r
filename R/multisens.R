@@ -1,5 +1,9 @@
 # med2s_sens and med2s_report with two or more mediators (1.1.0, 2026-12-28,
-# branch multimed). Ported from med2s-py's med2s_multi_sens and
+# branch multimed). Review fixes 2026-12-28: the report printout groups by run,
+# not by model name; custom draws labels kept; the per-mediator breakdown's
+# nonmonotone computed (1 when the CI excludes 0 again on the point
+# estimate's side; as med2s-py r3); point-estimate check uses the
+# estimator's positive-definite rule. Ported from med2s-py's med2s_multi_sens and
 # med2s_multi_report (prototype; design note section 18.1, Ted's decisions
 # 2026-12-27: a covariance share per mediator, pi = 0 only); Stata's
 # _med2s_msens and _med2s_mreport do the same.
@@ -61,6 +65,20 @@ msens_eval <- function(pr, kappa, lo, hi) {
 }
 
 
+# mediator names of K > 1 draws: the `mediators` attribute (2026-12-28), else
+# the `mediator` label split on spaces (older draws, Stata's char), else M1..MK
+draws_meds <- function(d, K) {
+  for (a in c("mediators", "mediator")) {
+    v <- attr(d, a)
+    if (!is.null(v)) {
+      m <- strsplit(as.character(v), " ")[[1]]
+      if (length(m) == K) return(m)
+    }
+  }
+  paste0("M", seq_len(K))
+}
+
+
 #' med2s_sens with two or more mediators
 #'
 #' Called by [med2s_sens()] for draws with two or more mediators (pi = 0
@@ -76,8 +94,7 @@ msens_eval <- function(pr, kappa, lo, hi) {
 med2s_sens_multi <- function(d, share, pi, level, tolerance, nobreakdown, force, src) {
   if (any(pi != 0)) stop("med2s_sens: pi is available with one mediator only (several mediators: pi = 0)")
   K <- as.integer(attr(d, "K"))
-  meds <- strsplit(as.character(attr(d, "mediator")), " ")[[1]]
-  if (length(meds) != K) meds <- paste0("M", seq_len(K))
+  meds <- draws_meds(d, K)
   need <- c("total", "pe_total", unlist(lapply(seq_len(K), function(j)
     c(paste0(c("a_", "c1_", "c0_", "pe_a_", "pe_c1_", "pe_c0_"), j),
       unlist(lapply(j:K, function(l) paste0(c("S1_", "S0_", "pe_S1_", "pe_S0_"), j, l)))))))
@@ -94,7 +111,9 @@ med2s_sens_multi <- function(d, share, pi, level, tolerance, nobreakdown, force,
   dcpe <- vapply(seq_len(K), function(j) d[[paste0("pe_c1_", j)]][1] - d[[paste0("pe_c0_", j)]][1], 0)
   ape <- vapply(seq_len(K), function(j) d[[paste0("pe_a_", j)]][1], 0)
   tpe <- d$pe_total[1]
-  if (anyNA(dV) || min(eigen((dV + t(dV)) / 2, symmetric = TRUE, only.values = TRUE)$values) <= 0) {
+  # the estimator's positive-definite rule, with its 1e-10 floor (2026-12-28)
+  lamv <- if (anyNA(dV)) NA else eigen((dV + t(dV)) / 2, symmetric = TRUE, only.values = TRUE)$values
+  if (anyNA(lamv) || !(min(lamv) > 0 && min(lamv) > 1e-10 * max(max(lamv), 0))) {
     stop("med2s_sens: the point-estimate b is undefined (S1 - S0 not positive definite)")
   }
   bpe <- as.vector(solve(dV, dcpe))
@@ -149,20 +168,31 @@ med2s_sens_multi <- function(d, share, pi, level, tolerance, nobreakdown, force,
     # per mediator: its share alone, scan [0, 1] by .01, bisect the first bracket
     for (j in seq_len(K)) {
       fk <- function(s) { kap <- rep(0, K); kap[j] <- s; msens_eval(pr, kap * dcpe, lo, hi)$inc0_k[j] }
-      bdk <- NA_real_; nk <- "CI excludes 0 for every share in [0, 1]"
-      prev <- NA_real_
-      for (gg in 0:100) {
-        s <- gg / 100
-        v <- fk(s)
-        if (!is.finite(v)) { nk <- "undefined (too few valid draws)"; break }
-        if (v == 1) {
-          if (is.na(prev)) { bdk <- 0; nk <- "the unadjusted-for-confounding CI already includes 0" }
-          else { bdk <- bisect(fk, prev, s); nk <- "" }
-          break
-        }
-        prev <- s
+      # the whole grid; nonmonotone: above the first bracket the CI excludes 0
+      # again on the point estimate's side (on the other side the estimate has
+      # crossed 0: not flagged); missing values only matter before the first
+      # bracket (as med2s-py r3)
+      sign0 <- sign(ape[j] * bpe[j])
+      ev <- lapply(0:100, function(gg) {
+        kap <- rep(0, K); kap[j] <- gg / 100
+        e <- msens_eval(pr, kap * dcpe, lo, hi)
+        c(e$inc0_k[j], if (isTRUE(e$lo_k[j] > 0)) 1 else if (isTRUE(e$hi_k[j] < 0)) -1 else 0)
+      })
+      vals <- vapply(ev, `[`, 0, 1)
+      sides <- vapply(ev, `[`, 0, 2)
+      hit <- which(vals == 1)
+      first <- if (length(hit)) hit[1] else 102L
+      bdk <- NA_real_; nmk <- 0
+      if (!all(is.finite(vals[seq_len(first - 1L)]))) {
+        nk <- "undefined (too few valid draws)"
+      } else if (!length(hit)) {
+        nk <- "CI excludes 0 for every share in [0, 1]"
+      } else {
+        nmk <- as.integer(sign0 != 0 && any(sides[-seq_len(first)] == sign0))
+        if (first == 1L) { bdk <- 0; nk <- "the unadjusted-for-confounding CI already includes 0" }
+        else { bdk <- bisect(fk, (first - 2L) / 100, (first - 1L) / 100); nk <- "" }
       }
-      BD <- rbind(BD, data.frame(what = meds[j], share = bdk, nonmonotone = 0, note = nk))
+      BD <- rbind(BD, data.frame(what = meds[j], share = bdk, nonmonotone = nmk, note = nk))
       out$breakdown_share_k[j] <- bdk
     }
     out$breakdown <- BD
@@ -229,9 +259,10 @@ med2s_report_multi <- function(dl, labels, level, export, force) {
   for (i in seq_along(dl)) {
     d <- dl[[i]]
     K <- as.integer(attr(d, "K"))
-    meds <- strsplit(as.character(attr(d, "mediator")), " ")[[1]]
-    if (length(meds) != K) meds <- paste0("M", seq_len(K))
-    model <- if (!is.null(labels)) labels[i] else paste(meds, collapse = " + ")
+    meds <- draws_meds(d, K)
+    lab <- attr(d, "mediator")
+    custom <- !is.null(lab) && !is.null(attr(d, "mediators")) && !identical(lab, attr(d, "mediators"))
+    model <- if (!is.null(labels)) labels[i] else if (custom) lab else paste(meds, collapse = " + ")
     lv <- if (!is.null(level)) 100 * level else if (!is.null(attr(d, "level"))) as.numeric(attr(d, "level")) else 95
     if (is.null(lev1)) lev1 <- lv else if (lv != lev1) stop("draws use different CI levels; set level")
     plo <- (100 - lv) / 2; phi <- 100 - plo
@@ -298,11 +329,13 @@ print.med2s_report_multi <- function(x, ...) {
       formatC("NIE", width = 15L), formatC("NDE", width = 15L), formatC("t", width = 6L),
       formatC("Breakdown", width = 10L))
   say(hl("+"))
-  models <- unique(x$model)
+  # blocks start at each joint row (two runs on the same mediators have the
+  # same model name; grouping by name merged them: 2026-12-28 review)
+  blk <- cumsum(x$row == "(joint)")
   anyw <- FALSE
-  for (mi in seq_along(models)) {
+  for (mi in unique(blk)) {
     if (mi > 1) say(hl("+"))
-    sub <- x[x$model == models[mi], ]
+    sub <- x[blk == mi, ]
     for (i in seq_len(nrow(sub))) {
       t <- sub[i, ]
       joint <- t$row == "(joint)"

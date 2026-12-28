@@ -1,3 +1,6 @@
+# 1.1.0 (2026-12-28, review): an x column that areg would omit no longer makes
+#   the unadjusted b missing (only collinear mediators do); bootstrap intervals
+#   need 2+ valid draws, as Stata; sigcrit = "off" notes no longer say "t < NA".
 # Several mediators (1.1.0, 2026-12-28, branch multimed). med2s() hands the fit
 # here when `mname` names two or more columns; with one, med2s() runs its own
 # code, unchanged. Ported from med2s-py's med2s_multi (prototype) and tested
@@ -88,6 +91,37 @@ quad_se <- function(m1, m0, u, cl1, cl0) {
   zg <- rowsum(z, as.character(c(cl1, cl0)), reorder = FALSE)
   G <- nrow(zg)
   list(se = if (G > 1) sqrt(G / (G - 1) * sum(zg^2)) else NA_real_, G = G)
+}
+
+
+#' Columns kept by areg's omission rule
+#'
+#' A column is kept if it adds rank to the columns kept before it, relative
+#' to `scale` (each column's norm before the within-unit demeaning, so a
+#' column the unit effect absorbs, ~1e-16 after it, is omitted; tolerance
+#' 1e-9, as med2s-py). `NULL` if one of the first `K` (the mediators) adds
+#' none.
+#' @keywords internal
+rank_cols <- function(X, K, scale, tol = 1e-9) {
+  keep <- integer(0)
+  Q <- matrix(0, nrow(X), 0)
+  for (j in seq_len(ncol(X))) {
+    x <- X[, j]
+    nx <- scale[j]
+    r <- x
+    if (ncol(Q)) {
+      r <- x - Q %*% crossprod(Q, x)
+      r <- r - Q %*% crossprod(Q, r)
+    }
+    nr <- sqrt(sum(r^2))
+    if (nx > 0 && nr > tol * nx) {
+      keep <- c(keep, j)
+      Q <- cbind(Q, r / nr)
+    } else if (j <= K) {
+      return(NULL)
+    }
+  }
+  keep
 }
 
 
@@ -221,15 +255,19 @@ med2s_multi_fit <- function(data, yname, mname, treatment, idname, tname,
   ut <- unit[t1]
   wt1 <- if (is.null(w)) NULL else w[t1]
   Xw <- cbind(UM[t1, , drop = FALSE], if (is.null(xs)) NULL else as.matrix(xs[t1, , drop = FALSE]))
+  Xraw <- as.matrix(Xw)
   ry <- uY[t1] - ave_by(uY[t1], ut, wt1)
   Xw <- Xw - apply(Xw, 2L, ave_by, g = ut, w = wt1)
   Xw <- as.matrix(Xw)
   b_unadj <- rep(NA_real_, K)
   b_unadj_se <- rep(NA_real_, K)
   # a rank-deficient design (e.g. M2 = 2 M1 + c) does not identify the
-  # per-mediator slopes: they are missing (as Stata and Python)
-  sw <- if (is.null(wt1)) rep.int(1, length(ry)) else sqrt(wt1)
-  if (nrow(Xw) > 0 && qr(Xw * sw)$rank == ncol(Xw)) {
+  # per-mediator slopes: they are missing (as Stata and Python). An x column
+  # that adds no rank (constant within unit, so absorbed, or collinear with
+  # earlier columns) is left out, as areg omits it (2026-12-28 review).
+  keep <- if (nrow(Xw) > 0) rank_cols(Xw, K, sqrt(colSums(Xraw^2))) else NULL
+  if (!is.null(keep)) {
+    Xw <- Xw[, keep, drop = FALSE]
     fit <- ols_areg(ry, Xw, cl = if (cluster_var %in% names(d)) clvar[t1] else NULL,
                     absorbed = length(unique(ut)), w = wt1)
     b_unadj <- fit$b[seq_len(K)]
@@ -394,8 +432,9 @@ print.med2s_multi <- function(x, ...) {
     } else {
       lowk <- sp$mname[x$lowsignal_k %in% TRUE]
       if (length(lowk)) {
-        note("Not identified separately (t < ", format(sigc), "): ",
-             paste(lowk, collapse = " "), ". The joint NIE is.")
+        note("Not identified separately (",
+             if (!is.na(sigc)) paste0("t < ", format(sigc)) else "signal share undefined",
+             "): ", paste(lowk, collapse = " "), ". The joint NIE is.")
       }
       if (!is.na(x$sig_G) && x$sig_G < 100 && !is.na(sigc)) {
         say("Fewer than 100 clusters: the t flags are liberal.")
@@ -525,8 +564,10 @@ med2s_ci_multi <- function(data, pe, n_bootstraps, level, seed, indices,
     v <- v[is.finite(v)]
     if (!length(v)) return(c(est = unname(pt[s]), se = NA_real_, lo = NA_real_,
                              hi = NA_real_, nvalid = 0))
-    c(est = unname(pt[s]), se = if (length(v) > 1) stats::sd(v) else NA_real_,
-      lo = stata_pctile(v, plo), hi = stata_pctile(v, phi), nvalid = length(v))
+    many <- length(v) > 1                 # as Stata: an interval needs 2+ draws
+    c(est = unname(pt[s]), se = if (many) stats::sd(v) else NA_real_,
+      lo = if (many) stata_pctile(v, plo) else NA_real_,
+      hi = if (many) stata_pctile(v, phi) else NA_real_, nvalid = length(v))
   }, numeric(5)))
   rc <- draws[, "rc"]
   fails <- sort(table(fail_msg[rc != 0]), decreasing = TRUE)
@@ -578,12 +619,14 @@ print.med2s_ci_multi <- function(x, ...) {
     if (!isTRUE(pe$pd)) {
       note("b-path undefined at the point estimate: NIE and NDE are not identified.")
     } else if (isTRUE(pe$lowsignal)) {
-      note("Joint NIE not identified at the point estimate (joint t < ", format(sigc), ").")
+      note(if (!is.na(sigc)) paste0("Joint NIE not identified at the point estimate (joint t < ", format(sigc), ").")
+           else "Joint NIE not identified at the point estimate (a signal share is undefined).")
     } else {
       lowk <- sp$mname[pe$lowsignal_k %in% TRUE]
       if (length(lowk)) {
-        note("Not identified separately (t < ", format(sigc), "): ",
-             paste(lowk, collapse = " "), ". The joint NIE is.")
+        note("Not identified separately (",
+             if (!is.na(sigc)) paste0("t < ", format(sigc)) else "signal share undefined",
+             "): ", paste(lowk, collapse = " "), ". The joint NIE is.")
       }
     }
     if (x$nundef > 0) {
@@ -622,6 +665,8 @@ multi_draws <- function(ci, mediator = NULL) {
   }
   attr(out, "level") <- 100 * ci$level
   attr(out, "mediator") <- if (is.null(mediator)) paste(sp$mname, collapse = " ") else mediator
+  # the names themselves, apart from a custom label (2026-12-28 review)
+  attr(out, "mediators") <- paste(sp$mname, collapse = " ")
   attr(out, "K") <- K
   attr(out, "adjust") <- sp$adjust
   if (!is.null(sp$weights)) attr(out, "weights") <- sp$weights

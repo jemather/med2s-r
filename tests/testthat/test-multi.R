@@ -355,3 +355,57 @@ test_that("several mediators: med2s_sens and med2s_report equal Python on Stata'
   expect_error(med2s_report(list(cis$mm, one)), "cannot share")
   expect_error(med2s_report(list(cis$mm), pi = 0.2), "one mediator only")
 })
+
+# ---- review fixes (2026-12-28) ----
+
+test_that("several mediators: an x column constant within unit is omitted, as areg", {
+  df <- utils::read.csv(fxm("mm2.csv"))
+  df$xti <- ave(df$xc, df$unit, FUN = function(v) v[1])
+  f <- function(x) med2s(df, "Y", c("M1", "M2"), "D", "unit", "time", cluster_var = "state",
+                         x = x, adjust = "none", warn_grid = FALSE)
+  a <- f("xti")
+  b <- f(NULL)
+  expect_true(all(is.finite(a$b_dev_unadj)) && is.finite(a$nie))
+  expect_equal(unname(a$b_dev_unadj), unname(b$b_dev_unadj), tolerance = 1e-12)
+  # Stata 18 areg on this panel (stata-multimed test R1, 2026-12-28)
+  expect_equal(unname(a$b_dev_unadj[1]), 0.498039650011779689, tolerance = 1e-10)
+  expect_equal(unname(a$b_dev_unadj_se), c(0.0344428406151829972, 0.0397479012084318018),
+               tolerance = 1e-10)
+})
+
+test_that("several mediators: report and sens take a bare med2s_ci object; runs print apart", {
+  ci <- mm_stata_ci("mm")
+  r1 <- med2s_report(ci)
+  r2 <- med2s_report(list(ci))
+  expect_s3_class(r1, "med2s_report_multi")
+  expect_equal(as.data.frame(r1), as.data.frame(r2))
+  expect_match(utils::capture.output(print(med2s_sens(ci))), "med2s_ci object", all = FALSE)
+  # the same mediators unweighted, then weighted: two blocks, the weighted one starred
+  df <- utils::read.csv(fxm("mm2.csv"))
+  g <- function(w) med2s_ci(df, "Y", c("M1", "M2"), "D", "unit", "time", cluster_var = "state",
+                            weights = w, n_bootstraps = 20L, seed = 3L, warn_grid = FALSE)
+  out <- utils::capture.output(print(med2s_report(list(g(NULL), g("wt")))))
+  joint <- grep("^M1 \\+ M2", out, value = TRUE)
+  expect_equal(length(joint), 2L)
+  expect_false(grepl("\\*", joint[1]))
+  expect_true(grepl("\\*", joint[2]))
+  expect_true(any(out == "* weighted run."))
+})
+
+test_that("several mediators: a custom draws label names the model; rows keep the names", {
+  ci <- mm_stata_ci("mm")
+  d <- med2s_draws(ci, mediator = "three channels")
+  rp <- med2s_report(d)
+  expect_equal(unique(rp$model), "three channels")
+  expect_equal(rp$row[-1], c("M1", "M2", "M3"))
+  f <- tempfile(fileext = ".csv")
+  med2s_save_draws(ci, f, mediator = "three channels")
+  expect_equal(med2s_sens(f)$breakdown$what, c("joint", "M1", "M2", "M3"))
+})
+
+test_that("several mediators: crossing 0 past the breakdown is not nonmonotone", {
+  # on Stata's draws each NIE_k CI goes above 0 -> contains 0 -> below 0
+  for (run in names(mm_runs)) {
+    expect_true(all(med2s_sens(mm_stata_ci(run))$breakdown$nonmonotone == 0))
+  }
+})

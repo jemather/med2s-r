@@ -48,7 +48,12 @@ an object of class `med2s_ci`: `point` (the [med2s()] fit),
   d <= 0, so b, NIE and NDE are undefined; 0 under `adjust = "none"`) and
   `fail_messages` (the failed replications' error messages, with counts).
   An undefined replication is not a failure. The b, NIE and NDE
-  percentiles use only the replications in which b is defined.
+  percentiles use only the replications in which b is defined. With two
+  or more mediators (`mname` of length 2+) the result is a
+  `med2s_ci_multi` object instead: `point`, `summary` (rows `total`,
+  `dev_nie`, `dev_nde`, `a_k`, `b_dev_k`, `dev_nie_k`), `draws`, `B`,
+  `level`, `nvalid`, `nfail`, `nundef` (S1 - S0 not positive definite),
+  `n_clusters`, `fail_messages`; it has no `d_*` values.
 }
 \description{
 Resamples clusters with replacement and re-runs the entire pipeline -- both
